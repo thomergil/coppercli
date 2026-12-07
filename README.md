@@ -4,6 +4,8 @@ coppercli mills PCBs on GRBL machines: probe-based auto-leveling, tool changes, 
 visualization, depth-adjusted remills, and session recovery. It runs on macOS, Linux, and
 Windows.
 
+[☕ Buy me a coffee](https://www.buymeacoffee.com/thomer)
+
 Three ways to run it:
 
 * As a keyboard-driven terminal app, **over USB/serial**
@@ -237,4 +239,4 @@ MIT License - see [LICENSE](LICENSE)
 - [Spectre.Console](https://spectreconsole.net/) - console UI library
 - [Claude Code](https://claude.ai/claude-code)
 
-☕ [Buy me a coffee](https://www.buymeacoffee.com/thomer)
+[☕ Buy me a coffee](https://www.buymeacoffee.com/thomer)
