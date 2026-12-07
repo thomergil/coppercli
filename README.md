@@ -236,3 +236,5 @@ MIT License - see [LICENSE](LICENSE)
 - [OpenCNCPilot](https://github.com/martin2250/OpenCNCPilot) by [Martin Pittermann](https://github.com/martin2250) - the project coppercli is based on
 - [Spectre.Console](https://spectreconsole.net/) - console UI library
 - [Claude Code](https://claude.ai/claude-code)
+
+☕ [Buy me a coffee](https://www.buymeacoffee.com/thomer)
