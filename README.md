@@ -9,6 +9,8 @@ from a terminal over USB or through the web interface on your local network.
 |:-------:|:-------:|:--------------------:|:----------:|
 | <img src="img/probing.png" alt="Terminal showing a probe grid" width="300"> | <img src="img/milling-screen.png" alt="Terminal showing a milling job" width="300"> | <img src="img/web-jog.png" alt="Jog controls in a mobile browser" height="200"> | <img src="img/milled-pcb.jpg" alt="Finished milled PCB" width="200"> |
 
+<a href="https://www.buymeacoffee.com/thomer"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" width="170"></a>
+
 ## Features
 
 - Probe the board to build a height map and keep cuts at a consistent depth.
@@ -103,5 +105,3 @@ MIT License - see [LICENSE](LICENSE)
 
 - [OpenCNCPilot](https://github.com/martin2250/OpenCNCPilot) by [Martin Pittermann](https://github.com/martin2250) - the project coppercli is based on
 - [Spectre.Console](https://spectreconsole.net/) - console UI library
-
-<a href="https://www.buymeacoffee.com/thomer"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" width="170"></a>
