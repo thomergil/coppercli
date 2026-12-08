@@ -1,7 +1,7 @@
 # <img src="img/logo.jpg" alt="coppercli logo" width="32" valign="middle"> coppercli
 
-coppercli mills PCBs on GRBL machines. Control the mill from a terminal over USB, or from a
-browser or terminal on your local network.
+coppercli mills PCBs on GRBL machines. Use the terminal over USB or the web interface
+from a phone or computer on your local network.
 
 | Probing | Milling | Jogging from a phone |
 |:-------:|:-------:|:--------------------:|
@@ -68,11 +68,20 @@ Run `./run.sh` on macOS or Linux, or `run.bat` on Windows.
 
 Follow a PCB from KiCad export through probing and milling. [PCB milling tutorial](https://thomer.com/pcb-nomad3)
 
-## Server Mode
+## Connect to your mill
 
-Run `coppercli --server` on the computer connected to the mill. On another device on the
-same network, open the address printed at startup. For terminal access, select **Network**
-in the connection menu and connect to the server on port `34000`.
+### USB serial
+
+Connect the mill over USB and run `coppercli`. Use **Connection → Serial** to select the port.
+
+### Web interface
+
+Set up the USB serial connection first. Quit coppercli, then run `coppercli --server` on
+the computer connected to the mill. On a phone or computer on the same network, open the
+**Web** address shown at startup in a browser.
+
+For terminal access over the network, choose **Connection → Network** and connect to the
+server on port `34000`.
 
 Use server mode only on a trusted local network. Anyone on that network can control the mill
 without a password. Keep the controlling device awake during milling.
@@ -95,6 +104,5 @@ MIT License - see [LICENSE](LICENSE)
 
 - [OpenCNCPilot](https://github.com/martin2250/OpenCNCPilot) by [Martin Pittermann](https://github.com/martin2250) - the project coppercli is based on
 - [Spectre.Console](https://spectreconsole.net/) - console UI library
-- [Claude Code](https://claude.ai/claude-code)
 
 <a href="https://www.buymeacoffee.com/thomer"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" width="170"></a>
