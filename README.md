@@ -3,9 +3,9 @@
 coppercli mills PCBs on GRBL machines. Use the terminal over USB or the web interface
 from a phone or computer on your local network.
 
-| Probing | Milling | Jogging from a phone |
-|:-------:|:-------:|:--------------------:|
-| <img src="img/probing.png" alt="Terminal showing a probe grid" width="300"> | <img src="img/milling-screen.png" alt="Terminal showing a milling job" width="300"> | <img src="img/web-jog.png" alt="Jog controls in a mobile browser" height="200"> |
+| Probing | Milling | Jogging from a phone | Milled PCB |
+|:-------:|:-------:|:--------------------:|:----------:|
+| <img src="img/probing.png" alt="Terminal showing a probe grid" width="300"> | <img src="img/milling-screen.png" alt="Terminal showing a milling job" width="300"> | <img src="img/web-jog.png" alt="Jog controls in a mobile browser" height="200"> | <img src="img/milled-pcb.jpg" alt="Finished milled PCB" width="200"> |
 
 ## Features
 
@@ -45,10 +45,6 @@ Run `./run.sh` on macOS or Linux, or `run.bat` on Windows.
 | Settings | Proxy | Sections |
 |----------|-------|----------|
 | <img src="img/settings-menu.png" width="200"> | <img src="img/server.png" width="200"> | <img src="img/sections.png" width="200"> |
-
-| Milled PCB |
-|------------|
-| <img src="img/milled-pcb.jpg" width="200"> |
 
 ## Web screenshots
 
