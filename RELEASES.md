@@ -192,9 +192,9 @@
 **Everywhere**
 
 - Unlock and Home with the door open now say "The door is open. Close it, then try
-  again." in the terminal, the browser and macros. An alarmed machine stays in Alarm when
-  the door opens, instead of reporting Door, and refuses both until the door closes.
-  Before, the browser reported success and the terminal said "Unlocked".
+  again." An alarmed machine stays in Alarm when the door opens and refuses both actions
+  until the door closes. Before, it reported Door, the browser reported success, and the
+  terminal said "Unlocked".
 - Answering yes to "Home machine?" at startup with the door open no longer skips homing.
   coppercli asks you to close the door, then homes.
 - The terminal and the browser now say "Retracting..." instead of "Close the door." while
@@ -384,8 +384,6 @@
 - Discard+Start stops when the discard is refused, instead of starting a probe anyway.
 - Zeroing X or Y discards a height map that exists only in the saved copy, which the browser
   had already warned would be invalidated.
-- A macro stops if a zero leaves the height map wrong for the file, as the terminal and the
-  browser already report.
 - Discarding a height map reloads the original G-code before dropping the map. A failed
   reload used to report the map discarded while the corrections were still in the file the
   machine would cut; if the original file is gone, the discard is refused and reports why.
@@ -473,10 +471,9 @@
 - Resume reports when it will not run. Pressing Resume in the web interface while the
   machine held at the door did nothing and reported success; it now gives the reason: at the
   door, alarmed, disconnected, or not holding.
-- Stopping a probe retracts the tool. However the run ends - the Stop button in the
-  terminal, the web interface, or a macro - the tool now rises to the probe safe height, and
-  coppercli reports when it cannot confirm it got there. Stopping used to leave the tip where
-  the last descent put it, and always reported success.
+- Stopping a probe retracts the tool to the probe safe height. coppercli reports when it
+  cannot confirm the tool reached that height. Stopping used to leave the tip where the last
+  descent put it, and always reported success.
 - Force-disconnecting a terminal client stops the machine. Taking the machine over from the
   web interface closed the connection and left GRBL working through its buffer.
 - Quitting no longer leaves the machine running. Closing the serial port does not stop GRBL,
@@ -578,8 +575,6 @@
   confirmed. The pause previously left the tip on the copper.
 - The web interface reports why probing paused. Grid probing logged its errors and reported
   nothing.
-- A probe started from a macro can be stopped with Escape, and is refused while probing is
-  already running instead of sending its moves into that run.
 
 **Milling**
 
@@ -845,8 +840,6 @@
 - **Machine profile warning**: Main menu displays selected machine profile. If no profile is selected, shows warning in red. Before milling, displays confirmation overlay if no profile is configured.
 - **Sleep prevention**: Prevents system idle sleep during milling and probing. Uses `SetThreadExecutionState` on Windows, `caffeinate` on macOS, and `systemd-inhibit` on Linux. In network mode, warns if sleep prevention is unavailable since system sleep could disconnect and leave machine in unknown state.
 - **Tool setter setup**: Settings menu includes interactive jog-based setup to configure or override tool setter position.
-- **Macros**: New macro system for automating repetitive workflows. Create `.cmacro` files with G-code, prompts, and comments. Access via main menu or run directly with `--macro` / `-m` command-line flag.
-- **Macro placeholders**: Use `[name:file]` syntax for files that vary between runs. Prompts file browser at runtime, or pass via CLI with `--name path`.
 - **File browser filter**: Press `/` to filter files by name. Type to narrow results, Backspace to edit, Esc to clear.
 
 ### Changes

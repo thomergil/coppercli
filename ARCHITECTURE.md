@@ -1,4 +1,4 @@
-# Architecture Contract — v1
+# Architecture Contract — v2
 
 > Binding. The conforming pass treats every clause here as law. Changing a contract
 > bumps its version and adds a History entry under `.architecture/history/`.
@@ -588,20 +588,14 @@ See `release-single-file-omitted-default-data`.
   `update-homebrew-formula.sh` understands only the CI names, and `create-release.sh`
   pushes a tag that races the workflow it triggers. Target: one release path.
 
-### cli invocation · v1 · kind: cli · contract: `coppercli/Program.cs`
-`--debug`/`-d`, `--server`/`-s` with `--proxy-port` / `--web-port`, `--macro`/`-m` followed
-by `--name value` placeholder pairs. `--port` is a legacy alias for `--web-port`.
+### cli invocation · v2 · kind: cli · contract: `coppercli/Program.cs`
+`--debug`/`-d`, `--server`/`-s` with `--proxy-port` / `--web-port`. `--port` is a legacy
+alias for `--web-port`. Macro invocation remains in `Program.cs`.
 
-### macro file · v1 · kind: file · contract: `docs/macros.md` (law)
-The `.cmacro` command vocabulary is the table in that document. A new command changes the
-document and `MacroParser` together.
-- **GAP:** undocumented behavior remains. `wait <anything>` ignores its argument and always
-  waits for Idle, and `jog` / `probe grid` / `mill` open the **interactive** TUI menus rather
-  than running headless, which matters to anyone writing an unattended macro. (Two documented
-  workflows that could not work are now fixed: `load [name:file]` no longer roots the
-  placeholder before substitution, and `probe z` calls
-  `ProbeController.ProbeZSingleAsync` rather than waiting on a callback nothing invoked —
-  see `phase-enums-restated-the-run-lifecycle`.)
+### macro file · v2 · kind: file · contract: `coppercli/Macro/MacroParser.cs`
+Keep the feature out of user documentation. See `2026-12-08-macro-usage-undocumented`.
+- **GAP:** the wait command ignores its argument and always waits for Idle. Jog, grid
+  probing, and milling open interactive TUI menus.
 - **GAP:** the macro engine is a third front end and the least governed one — it drives
   `Machine` directly rather than through the controllers, and re-implements
   `MachineWait.WaitForIdleAsync`. `MacroMenu.RunMacroFromPath` discards the runner's
