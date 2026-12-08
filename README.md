@@ -1,7 +1,9 @@
-# <img src="img/logo.jpg" alt="coppercli logo" width="32" valign="middle"> coppercli
+# <img src="img/logo.jpg" alt="coppercli logo" width="32" valign="middle"> coppercli · CNC PCB milling for GRBL
 
-coppercli mills PCBs on GRBL machines. Use the terminal over USB or the web interface
-from a phone or computer on your local network.
+Run G-code with probe-based auto-leveling on macOS, Windows, or Linux. Control the mill
+from a terminal over USB or through the web interface on your local network.
+
+[Install](#install) · [Connect to your mill](#connect-to-your-mill) · [PCB milling tutorial](#tutorial)
 
 | Probing | Milling | Jogging from a phone | Milled PCB |
 |:-------:|:-------:|:--------------------:|:----------:|
@@ -9,7 +11,7 @@ from a phone or computer on your local network.
 
 ## Features
 
-- Probe the board and auto-level cuts.
+- Probe the board to build a height map and keep cuts at a consistent depth.
 - Change tools mid-job, with or without a tool setter.
 - Adjust feed rate during milling and re-mill selected sections with a depth adjustment.
 - Resume interrupted probing and recover your job setup.
@@ -31,38 +33,6 @@ To run from source, clone this repository and install the [.NET 10 SDK](https://
 Run `./run.sh` on macOS or Linux, or `run.bat` on Windows.
 
 [releases]: https://github.com/thomergil/coppercli/releases/latest
-
-## Terminal screenshots
-
-| Main Menu                                 | File Browser                                 | Jog                                      |
-| ----------------------------------------- | -------------------------------------------- | ---------------------------------------- |
-| <img src="img/main-menu.png" width="200"> | <img src="img/file-browser.png" width="200"> | <img src="img/jog-menu.png" width="200"> |
-
-| Probe Setup | Probing | Milling |
-|-------------|---------|---------|
-| <img src="img/probe-menu.png" width="200"> | <img src="img/probing.png" width="200"> | <img src="img/milling-screen.png" width="200"> |
-
-| Settings | Proxy | Sections |
-|----------|-------|----------|
-| <img src="img/settings-menu.png" width="200"> | <img src="img/server.png" width="200"> | <img src="img/sections.png" width="200"> |
-
-## Web screenshots
-
-|                 Main Menu                 |                 File Browser                 |                   Jog                    |
-| :---------------------------------------: | :------------------------------------------: | :--------------------------------------: |
-| <img src="img/web-main.png" height="300"> | <img src="img/web-browser.png" height="300"> | <img src="img/web-jog.png" height="300"> |
-
-|                   Probe Setup                   |                   Probing                    |                   Milling                    |
-| :---------------------------------------------: | :------------------------------------------: | :------------------------------------------: |
-| <img src="img/web-probesetup.png" height="300"> | <img src="img/web-probing.png" height="300"> | <img src="img/web-milling.png" height="300"> |
-
-|                   Height  change                   |                   Tool change                   | Settings |
-| :---------------------------------------------: | :------------------------------------------: | :-----: |
-| <img src="img/web-premill.png" height="300"> | <img src="img/web-toolchange.png" height="300"> | <img src="img/web-settings.png" height="300"> |
-
-## Tutorial
-
-Follow a PCB from KiCad export through probing and milling. [PCB milling tutorial](https://thomer.com/pcb-nomad3)
 
 ## Connect to your mill
 
@@ -91,6 +61,39 @@ netsh advfirewall firewall add rule name="coppercli-proxy" dir=in action=allow p
 netsh advfirewall firewall add rule name="coppercli-web" dir=in action=allow protocol=tcp localport=34001
 netsh http add urlacl url=http://+:34001/ user=Everyone
 ```
+
+## Tutorial
+
+Export your board from KiCad, generate G-code with pcb2gcode, then probe and mill it
+with coppercli. [PCB milling tutorial for the Carbide 3D Nomad 3](https://thomer.com/pcb-nomad3)
+
+## Terminal screenshots
+
+| Main Menu                                 | File Browser                                 | Jog                                      |
+| ----------------------------------------- | -------------------------------------------- | ---------------------------------------- |
+| <img src="img/main-menu.png" width="200"> | <img src="img/file-browser.png" width="200"> | <img src="img/jog-menu.png" width="200"> |
+
+| Probe Setup | Probing | Milling |
+|-------------|---------|---------|
+| <img src="img/probe-menu.png" width="200"> | <img src="img/probing.png" width="200"> | <img src="img/milling-screen.png" width="200"> |
+
+| Settings | Proxy | Sections |
+|----------|-------|----------|
+| <img src="img/settings-menu.png" width="200"> | <img src="img/server.png" width="200"> | <img src="img/sections.png" width="200"> |
+
+## Web screenshots
+
+|                 Main Menu                 |                 File Browser                 |                   Jog                    |
+| :---------------------------------------: | :------------------------------------------: | :--------------------------------------: |
+| <img src="img/web-main.png" height="300"> | <img src="img/web-browser.png" height="300"> | <img src="img/web-jog.png" height="300"> |
+
+|                   Probe Setup                   |                   Probing                    |                   Milling                    |
+| :---------------------------------------------: | :------------------------------------------: | :------------------------------------------: |
+| <img src="img/web-probesetup.png" height="300"> | <img src="img/web-probing.png" height="300"> | <img src="img/web-milling.png" height="300"> |
+
+|                   Height  change                   |                   Tool change                   | Settings |
+| :---------------------------------------------: | :------------------------------------------: | :-----: |
+| <img src="img/web-premill.png" height="300"> | <img src="img/web-toolchange.png" height="300"> | <img src="img/web-settings.png" height="300"> |
 
 ## License
 
