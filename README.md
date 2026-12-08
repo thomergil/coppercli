@@ -32,6 +32,38 @@ Run `./run.sh` on macOS or Linux, or `run.bat` on Windows.
 
 [releases]: https://github.com/thomergil/coppercli/releases/latest
 
+## Terminal screenshots
+
+| Main Menu                                 | File Browser                                 | Jog                                      |
+| ----------------------------------------- | -------------------------------------------- | ---------------------------------------- |
+| <img src="img/main-menu.png" width="200"> | <img src="img/file-browser.png" width="200"> | <img src="img/jog-menu.png" width="200"> |
+
+| Probe Setup | Probing | Milling |
+|-------------|---------|---------|
+| <img src="img/probe-menu.png" width="200"> | <img src="img/probing.png" width="200"> | <img src="img/milling-screen.png" width="200"> |
+
+| Settings | Proxy | Sections |
+|----------|-------|----------|
+| <img src="img/settings-menu.png" width="200"> | <img src="img/server.png" width="200"> | <img src="img/sections.png" width="200"> |
+
+| Milled PCB |
+|------------|
+| <img src="img/milled-pcb.jpg" width="200"> |
+
+## Web screenshots
+
+|                 Main Menu                 |                 File Browser                 |                   Jog                    |
+| :---------------------------------------: | :------------------------------------------: | :--------------------------------------: |
+| <img src="img/web-main.png" height="300"> | <img src="img/web-browser.png" height="300"> | <img src="img/web-jog.png" height="300"> |
+
+|                   Probe Setup                   |                   Probing                    |                   Milling                    |
+| :---------------------------------------------: | :------------------------------------------: | :------------------------------------------: |
+| <img src="img/web-probesetup.png" height="300"> | <img src="img/web-probing.png" height="300"> | <img src="img/web-milling.png" height="300"> |
+
+|                   Height  change                   |                   Tool change                   | Settings |
+| :---------------------------------------------: | :------------------------------------------: | :-----: |
+| <img src="img/web-premill.png" height="300"> | <img src="img/web-toolchange.png" height="300"> | <img src="img/web-settings.png" height="300"> |
+
 ## Tutorial
 
 Follow a PCB from KiCad export through probing and milling. [PCB milling tutorial](https://thomer.com/pcb-nomad3)
@@ -55,8 +87,14 @@ netsh advfirewall firewall add rule name="coppercli-web" dir=in action=allow pro
 netsh http add urlacl url=http://+:34001/ user=Everyone
 ```
 
-## License and Credits
+## License
 
-coppercli is based on OpenCNCPilot by Martin Pittermann. [MIT License](LICENSE) · [OpenCNCPilot](https://github.com/martin2250/OpenCNCPilot)
+MIT License - see [LICENSE](LICENSE)
+
+## Acknowledgments
+
+- [OpenCNCPilot](https://github.com/martin2250/OpenCNCPilot) by [Martin Pittermann](https://github.com/martin2250) - the project coppercli is based on
+- [Spectre.Console](https://spectreconsole.net/) - console UI library
+- [Claude Code](https://claude.ai/claude-code)
 
 <a href="https://www.buymeacoffee.com/thomer"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" width="170"></a>
