@@ -22,7 +22,23 @@ namespace coppercli.Tests.Fakes
         /// <inheritdoc/>
         public string StatusSubState { get; set; } = string.Empty;
 
-        public string Status { get; set; } = GrblProtocol.StatusIdle;
+        /// <summary>Leaving Alarm forgets the alarm, as Machine does.</summary>
+        public string Status
+        {
+            get => _status;
+            set
+            {
+                // Tests also write the substate into the word, as "Alarm:1".
+                if (_status.StartsWith(GrblProtocol.StatusAlarm, StringComparison.Ordinal)
+                    && !value.StartsWith(GrblProtocol.StatusAlarm, StringComparison.Ordinal))
+                {
+                    Alarm = null;
+                }
+                _status = value;
+            }
+        }
+
+        private string _status = GrblProtocol.StatusIdle;
 
         public MockMachine()
         {
@@ -108,6 +124,12 @@ namespace coppercli.Tests.Fakes
         public int ProbeStopCount { get; private set; }
 
         public Vector3 LastProbePosMachine { get; set; } = new Vector3();
+
+        /// <inheritdoc/>
+        public bool PinStateProbe { get; set; }
+
+        /// <inheritdoc/>
+        public GrblAlarm? Alarm { get; set; }
 
         /// <summary>
         /// Raised for every line sent, so a test can change the mock's state in response to a
@@ -317,20 +339,32 @@ namespace coppercli.Tests.Fakes
             }
 
             SetStatus(alarms ? GrblProtocol.StatusAlarm + ":1" : GrblProtocol.StatusIdle, string.Empty);
+
+            // GRBL's banner after the reset ends the alarm that was named.
+            Alarm = null;
             OperatingModeChanged?.Invoke();
         }
 
         public bool ProbeStartSucceeds { get; set; } = true;
 
+        /// <summary>As Machine does: an open cycle is Probe mode, which a reset or alarm ends.</summary>
         public bool ProbeStart()
         {
             ProbeStartCount++;
+            if (ProbeStartSucceeds)
+            {
+                Mode = OperatingMode.Probe;
+            }
             return ProbeStartSucceeds;
         }
 
         public void ProbeStop()
         {
             ProbeStopCount++;
+            if (Mode == OperatingMode.Probe)
+            {
+                Mode = OperatingMode.Manual;
+            }
         }
 
 #pragma warning disable CS0067 // Event is never used (required by interface)

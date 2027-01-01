@@ -116,19 +116,14 @@ namespace coppercli.Helpers
             return null;
         }
 
-        private static string GetProfilesPath()
-        {
-            string exeDir = AppDomain.CurrentDomain.BaseDirectory;
-            string path = Path.Combine(exeDir, ProfilesFileName);
-            if (File.Exists(path))
-            {
-                return path;
-            }
-
-            // A development build runs from the project directory, where the file is not
-            // beside the executable.
-            return ProfilesFileName;
-        }
+        /// <summary>
+        /// Beside the executable only. A profile sets where the tool setter is and how far and
+        /// fast the setter probe travels, so one found in whatever directory coppercli was
+        /// started from, such as a downloaded project, must not be trusted. A build copies the
+        /// file here and embeds it as well.
+        /// </summary>
+        private static string GetProfilesPath() =>
+            Path.Combine(AppContext.BaseDirectory, ProfilesFileName);
     }
 
     public class MachineProfilesFile

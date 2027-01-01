@@ -3,6 +3,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Diagnostics;
+using coppercli.Core.Communication;
 using coppercli.Core.Controllers;
 using coppercli.Core.Util;
 using coppercli.Tests.Fakes;
@@ -887,6 +888,127 @@ namespace coppercli.Tests
             using var machine = new MockMachine { Status = GrblProtocol.StatusRun, Connected = true };
 
             Assert.False(await MachineWait.WaitForIdleAsync(machine, 0));
+        }
+
+        /// <summary>
+        /// An alarm that stops a probe says why, so the operator is not sent to check the
+        /// door and sleep for a probe that started from a triggered input.
+        /// </summary>
+        [Fact]
+        public async Task ReplyWait_NamesTheAlarmThatStoppedIt()
+        {
+            var machine = new MockMachine { Status = GrblProtocol.StatusRun };
+            var neverAnswers = new TaskCompletionSource<bool>();
+
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(StatusPollIntervalMs * 2);
+
+                // In Machine's order: the ALARM line arrives before the status that reads Alarm.
+                machine.Alarm = new GrblAlarm(GrblAlarm.ProbeInitialState, DuringProbeCycle: true);
+                machine.Status = GrblProtocol.StatusAlarm;
+            });
+
+            var failure = await Assert.ThrowsAsync<TimeoutException>(() =>
+                MachineWait.AwaitReplyOrTimeoutAsync(
+                    neverAnswers.Task, HangDetectTimeoutMs, "reply timed out",
+                    CancellationToken.None, machine));
+
+            Assert.Equal(ControllerConstants.ErrorProbeAlreadyTriggered, failure.Message);
+        }
+
+        [Fact]
+        public void UnavailableReason_GivesGrblsSentenceForAnyOtherAlarm()
+        {
+            const int hardLimit = 1;
+            var machine = new MockMachine
+            {
+                Status = GrblProtocol.StatusAlarm,
+                Alarm = new GrblAlarm(hardLimit, DuringProbeCycle: false)
+            };
+
+            Assert.Contains("Hard limit", MachineWait.GetUnavailableReason(machine));
+        }
+
+        /// <summary>
+        /// ALARM:4 from a file's G38.4 or G38.5 means the input was not triggered, so it gets
+        /// GRBL's sentence, which covers probing toward and away, and not coppercli's.
+        /// </summary>
+        [Fact]
+        public void UnavailableReason_ForAProbeAlarmOutsideCoppercliProbe_IsGrblsSentence()
+        {
+            var machine = new MockMachine
+            {
+                Status = GrblProtocol.StatusAlarm,
+                Alarm = new GrblAlarm(GrblAlarm.ProbeInitialState, DuringProbeCycle: false)
+            };
+
+            string? reason = MachineWait.GetUnavailableReason(machine);
+
+            Assert.NotEqual(ControllerConstants.ErrorProbeAlreadyTriggered, reason);
+            Assert.Contains("Probe fail", reason);
+        }
+
+        /// <summary>The alarm a restart leaves GRBL in prints no code to name.</summary>
+        [Fact]
+        public void UnavailableReason_ForAnAlarmWithNoCode_IsTheGeneralSentence()
+        {
+            var machine = new MockMachine { Status = GrblProtocol.StatusAlarm };
+
+            Assert.Equal(ControllerConstants.ErrorMachineNotResponding, MachineWait.GetUnavailableReason(machine));
+        }
+
+        [Fact]
+        public void UnavailableReason_ForAMachineThatWillAct_IsNull()
+        {
+            var machine = new MockMachine { Status = GrblProtocol.StatusIdle };
+
+            Assert.Null(MachineWait.GetUnavailableReason(machine));
+        }
+
+        /// <summary>
+        /// After a hard or soft limit GRBL answers no status query until it is reset, so the
+        /// status never reads Alarm. The alarm it printed is still named.
+        /// </summary>
+        [Fact]
+        public void UnavailableReason_NamesAnAlarmTheStatusHasNotCaughtUpWith()
+        {
+            const int hardLimit = 1;
+            var machine = new MockMachine
+            {
+                Status = GrblProtocol.StatusRun,
+                Alarm = new GrblAlarm(hardLimit, DuringProbeCycle: false)
+            };
+
+            Assert.Contains("Hard limit", MachineWait.GetUnavailableReason(machine));
+        }
+
+        /// <summary>
+        /// After a hard limit GRBL answers no status query, so the status still reads Run. The
+        /// ALARM line alone ends the wait for a reply, and names the alarm.
+        /// </summary>
+        [Fact]
+        public async Task ReplyWait_StopsAtAnAlarmTheStatusHasNotCaughtUpWith()
+        {
+            const int hardLimit = 1;
+            var machine = new MockMachine { Status = GrblProtocol.StatusRun };
+            var neverAnswers = new TaskCompletionSource<bool>();
+
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(StatusPollIntervalMs * 2);
+                machine.Alarm = new GrblAlarm(hardLimit, DuringProbeCycle: false);
+            });
+
+            var elapsed = Stopwatch.StartNew();
+            var failure = await Assert.ThrowsAsync<TimeoutException>(() =>
+                MachineWait.AwaitReplyOrTimeoutAsync(
+                    neverAnswers.Task, HangDetectTimeoutMs, "reply timed out",
+                    CancellationToken.None, machine));
+
+            Assert.Contains("Hard limit", failure.Message);
+            Assert.True(elapsed.ElapsedMilliseconds < HangDetectTimeoutMs / 2,
+                $"waited {elapsed.ElapsedMilliseconds}ms for a reply an alarmed machine cannot send");
         }
     }
 }

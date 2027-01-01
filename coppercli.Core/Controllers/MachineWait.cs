@@ -23,7 +23,12 @@ namespace coppercli.Core.Controllers
     {
         public static bool IsIdle(IMachine machine) => machine.Status == StatusIdle;
 
-        public static bool IsAlarm(IMachine machine) => machine.Status.StartsWith(StatusAlarm);
+        /// <summary>
+        /// Alarmed by the status, or by an ALARM line the status has not caught up with: after a
+        /// hard or soft limit GRBL answers no status query until it is reset.
+        /// </summary>
+        public static bool IsAlarm(IMachine machine) =>
+            machine.Alarm != null || machine.Status.StartsWith(StatusAlarm);
 
         public static bool IsHold(IMachine machine) => machine.Status.StartsWith(StatusHold);
 
@@ -171,6 +176,49 @@ namespace coppercli.Core.Controllers
 
         /// <inheritdoc cref="IsUnavailable(MachineActivity)"/>
         public static bool IsUnavailable(IMachine machine) => IsUnavailable(GetActivity(machine));
+
+        /// <summary>
+        /// The operator's words for why the machine will not act (<see cref="IsUnavailable(IMachine)"/>),
+        /// or null when it will: the alarm GRBL named, otherwise
+        /// <see cref="ControllerConstants.ErrorMachineNotResponding"/>.
+        /// </summary>
+        public static string? GetUnavailableReason(IMachine machine)
+        {
+            if (!IsUnavailable(machine))
+            {
+                return null;
+            }
+
+            return machine.Alarm is { } alarm ? DescribeAlarm(alarm) : ErrorMachineNotResponding;
+        }
+
+        /// <summary>
+        /// GRBL's own sentence for an alarm, except when coppercli's own probe started from a
+        /// triggered input: GRBL's sentence for that does not say what to check.
+        /// </summary>
+        private static string DescribeAlarm(GrblAlarm alarm) =>
+            alarm.ProbeStartedTriggered
+                ? ErrorProbeAlreadyTriggered
+                : GrblCodeTranslator.GetErrorMessage(alarm.Code, alarm: true);
+
+        /// <summary>
+        /// Refuses a probe whose input is already triggered, which GRBL would answer with
+        /// ALARM:4. Call it only with the machine stopped where the probe starts; see
+        /// <see cref="IMachine.PinStateProbe"/>.
+        /// </summary>
+        /// <param name="refusal">
+        /// The refusal to throw instead of <see cref="ControllerConstants.ErrorProbeAlreadyTriggered"/>,
+        /// when the start position has a more specific cause, such as a tool setter that has not
+        /// released.
+        /// </param>
+        /// <exception cref="InvalidOperationException">The probe input is triggered.</exception>
+        public static void RequireProbeClear(IMachine machine, string refusal = ErrorProbeAlreadyTriggered)
+        {
+            if (machine.PinStateProbe)
+            {
+                throw new InvalidOperationException(refusal);
+            }
+        }
 
         /// <summary>
         /// Read the machine mode to detect an open probe cycle. A single Z probe has no
@@ -322,29 +370,34 @@ namespace coppercli.Core.Controllers
         /// them), and never resumes it; waits out anything else (a move finishing, an alarm
         /// someone clears) until the timeout.
         /// </summary>
+        /// <param name="stopWhenUnavailable">
+        /// Also stop early at an alarm, sleep or disconnect, for a caller with no one to clear it.
+        /// </param>
         /// <returns>
-        /// True once steady. False at a door hold, on timeout, or when the caller cancels.
+        /// True once steady. False at a door hold, at an unavailable machine when asked, on
+        /// timeout, or when the caller cancels.
         /// </returns>
         public static async Task<bool> WaitForSteadyIdleAsync(
-            IMachine machine, int steadyMs, int timeoutMs, CancellationToken ct = default)
+            IMachine machine, int steadyMs, int timeoutMs, CancellationToken ct = default,
+            bool stopWhenUnavailable = false)
         {
             var steadyIdle = new SteadyIdle(steadyMs);
 
             // Recorded by the check that ended the wait: the door can clear between that check
             // and a second read, and a second read would then report a machine that never
             // settled as steady.
-            bool atTheDoor = false;
+            bool gaveUp = false;
 
-            bool SteadyOrAtTheDoor(IMachine m)
+            bool SteadyOrGiveUp(IMachine m)
             {
-                atTheDoor = IsDoor(m);
-                return atTheDoor || steadyIdle.IsSteady(m);
+                gaveUp = IsDoor(m) || (stopWhenUnavailable && IsUnavailable(m));
+                return gaveUp || steadyIdle.IsSteady(m);
             }
 
             bool ended = await WaitUntilAsync(
-                machine, SteadyOrAtTheDoor, timeoutMs, ct, abortWhenUnavailable: false).ConfigureAwait(false);
+                machine, SteadyOrGiveUp, timeoutMs, ct, abortWhenUnavailable: false).ConfigureAwait(false);
 
-            return ended && !atTheDoor;
+            return ended && !gaveUp;
         }
 
         /// <summary>
@@ -443,8 +496,9 @@ namespace coppercli.Core.Controllers
 
         /// <summary>
         /// Wait for a GRBL reply or throw on timeout. Pass <paramref name="machine"/> to
-        /// stop waiting when a door hold or alarm prevents a probe reply; caller
-        /// cancellation remains an <see cref="OperationCanceledException"/>.
+        /// stop waiting when a door hold or alarm prevents a probe reply, and to name the
+        /// alarm in the exception; caller cancellation remains an
+        /// <see cref="OperationCanceledException"/>.
         /// </summary>
         public static async Task<T> AwaitReplyOrTimeoutAsync<T>(
             Task<T> reply, int timeoutMs, string timeoutMessage, CancellationToken ct,
@@ -454,9 +508,18 @@ namespace coppercli.Core.Controllers
             // active per completed point.
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
+            // Kept from the check that ended the wait: an unlock can clear the alarm before
+            // the exception is built.
+            string? unavailable = null;
+            bool Unavailable(IMachine m)
+            {
+                unavailable = GetUnavailableReason(m);
+                return unavailable != null;
+            }
+
             Task watchdog = machine == null
                 ? Task.Delay(timeoutMs, timeoutCts.Token)
-                : WaitUntilAsync(machine, IsUnavailable, timeoutMs, timeoutCts.Token,
+                : WaitUntilAsync(machine, Unavailable, timeoutMs, timeoutCts.Token,
                     abortWhenUnavailable: false);
 
             var finished = await Task.WhenAny(reply, watchdog).ConfigureAwait(false);
@@ -467,10 +530,7 @@ namespace coppercli.Core.Controllers
 
             if (finished != reply)
             {
-                throw new TimeoutException(
-                    machine != null && IsUnavailable(machine)
-                        ? ControllerConstants.ErrorMachineNotResponding
-                        : timeoutMessage);
+                throw new TimeoutException(unavailable ?? timeoutMessage);
             }
 
             return await reply.ConfigureAwait(false);
@@ -609,20 +669,31 @@ namespace coppercli.Core.Controllers
             return GetDoorState(machine);
         }
 
-        /// <summary>
-        /// Give GRBL's reading of the door switch time to catch up with the operator's
-        /// answer: the substate arrives on the status poll, so the report received when they
-        /// answer predates them closing the door.
-        /// </summary>
+        /// <summary>Gives the door switch's reading time to catch up with the operator's answer.</summary>
         private static Task<bool> WaitForDoorReadingToCatchUpAsync(
-            IMachine machine, int timeoutMs, CancellationToken ct)
+            IMachine machine, int timeoutMs, CancellationToken ct) =>
+            WaitForReadingToCatchUpAsync(machine, m => IsDoorReleasable(GetDoorState(m)), timeoutMs, ct);
+
+        /// <summary>
+        /// Gives the probe input's reading time to catch up with an operator who answered
+        /// that they cleared it.
+        /// </summary>
+        public static Task<bool> WaitForProbeReadingToCatchUpAsync(IMachine machine, CancellationToken ct) =>
+            WaitForReadingToCatchUpAsync(machine, m => !m.PinStateProbe, ProbeReadingCatchUpTimeoutMs, ct);
+
+        /// <summary>
+        /// Waits until a switch reads as the operator said they left it, or until
+        /// <see cref="ControllerConstants.SwitchReadingCatchUpReports"/> reports show it did not.
+        /// </summary>
+        private static Task<bool> WaitForReadingToCatchUpAsync(
+            IMachine machine, Func<IMachine, bool> readsAsAnswered, int timeoutMs, CancellationToken ct)
         {
             long startCount = machine.StatusReportCount;
 
             return WaitUntilAsync(
                 machine,
-                m => IsDoorReleasable(GetDoorState(m))
-                    || m.StatusReportCount - startCount >= DoorReadingCatchUpReports,
+                m => readsAsAnswered(m)
+                    || m.StatusReportCount - startCount >= SwitchReadingCatchUpReports,
                 timeoutMs,
                 ct,
                 abortWhenUnavailable: false);

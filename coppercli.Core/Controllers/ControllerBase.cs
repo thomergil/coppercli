@@ -371,9 +371,8 @@ namespace coppercli.Core.Controllers
                 else if (!(stillReporting && MachineWait.GetActivity(Machine) == MachineActivity.Running))
                 {
                     ControllerLog.Log("{0}: {1} not confirmed, status={2}", GetType().Name, target.ToGCode(feed), Machine.Status);
-                    throw new InvalidOperationException(MachineWait.IsUnavailable(Machine)
-                        ? ErrorMachineNotResponding
-                        : ErrorMoveNotConfirmed);
+                    throw new InvalidOperationException(
+                        MachineWait.GetUnavailableReason(Machine) ?? ErrorMoveNotConfirmed);
                 }
             }
         }

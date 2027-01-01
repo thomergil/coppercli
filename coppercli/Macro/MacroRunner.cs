@@ -392,7 +392,7 @@ namespace coppercli.Macro
             controller.Options = ProbeOptions.FromSettings(AppState.Settings);
 
             // Probing descends at the probe feed and can take minutes, so the macro watches for
-            // the abort key rather than blocking. Only a soft reset stops a G38.2 already
+            // the abort key rather than blocking. Only a soft reset stops a probe move already
             // running; cancelling the token abandons the wait and leaves the tool descending.
             using var cts = new CancellationTokenSource();
             var probeTask = Task.Run(() => controller.ProbeZSingleAsync(cts.Token));
@@ -418,9 +418,12 @@ namespace coppercli.Macro
             {
                 return false;
             }
-            catch (TimeoutException)
+            catch (Exception ex)
             {
-                AnsiConsole.MarkupLine($"[{ColorError}]{ControllerConstants.ErrorProbeTimeout}[/]");
+                // ShowableMessage chooses which failures carry words for the operator: a refusal
+                // or an alarm has its own sentence, which a fixed timeout message would replace.
+                Logger.Log("MacroRunner: probe failed - {0}", ex);
+                AnsiConsole.MarkupLine($"[{ColorError}]{Markup.Escape(ControllerConstants.ShowableMessage(ex))}[/]");
                 return false;
             }
 

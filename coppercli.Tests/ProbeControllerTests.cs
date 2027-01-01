@@ -459,7 +459,7 @@ namespace coppercli.Tests
         }
 
         /// <summary>
-        /// A single probe the operator stops leaves the G38.2 in GRBL's planner. Closing the
+        /// A single probe the operator stops leaves the probe move in GRBL's planner. Closing the
         /// cycle is not enough: the machine is stopped and the tool lifted, in machine
         /// coordinates, because a single probe starts from an arbitrary jog position.
         /// </summary>
@@ -469,11 +469,17 @@ namespace coppercli.Tests
             using var machine = CreateMockMachine();
             var controller = CreateController(machine);
 
+            // Stopped once the probe move is out; before that there is nothing to stop.
             using var cts = new CancellationTokenSource();
-            var probe = controller.ProbeZSingleAsync(cts.Token);
-            cts.Cancel();
+            machine.LineSent += line =>
+            {
+                if (line.StartsWith(GrblProtocol.CmdProbeToward, StringComparison.Ordinal))
+                {
+                    cts.Cancel();
+                }
+            };
 
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => probe);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => controller.ProbeZSingleAsync(cts.Token));
 
             Assert.Contains(
                 machine.SentCommands,
@@ -1032,7 +1038,7 @@ namespace coppercli.Tests
 
         /// <summary>
         /// A door park leaves the tool at probe depth with the probe touching, and GRBL
-        /// restores it there. The next moves are an XY rapid and another G38.2, so the run
+        /// restores it there. The next moves are an XY rapid and another probe, so the run
         /// has to retract first: without it the probe is dragged across the board and the
         /// probe cycle starts from a triggered switch, which GRBL alarms on.
         /// </summary>
@@ -1259,6 +1265,237 @@ namespace coppercli.Tests
 
             Assert.True(tracingWhenAsked, "the trace stopped reporting itself at the door prompt");
             Assert.False(measuringWhenAsked, "a trace at the door prompt reported itself as a grid probe");
+        }
+
+        /// <summary>
+        /// A single probe goes down from where the tool stands, so a triggered input is read
+        /// in time to refuse it, before GRBL alarms on it and loses the homed position.
+        /// </summary>
+        [Fact]
+        public async Task ASingleProbeFromATriggeredInput_IsRefusedUnsent()
+        {
+            using var machine = CreateMockMachine();
+            machine.PinStateProbe = true;
+            var controller = CreateController(machine);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+            var refusal = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => controller.ProbeZSingleAsync(cts.Token));
+
+            Assert.Equal(ControllerConstants.ErrorProbeAlreadyTriggered, refusal.Message);
+            Assert.Equal(machine.ProbeStartCount, machine.ProbeStopCount);
+            Assert.DoesNotContain(
+                machine.SentCommands,
+                c => c.StartsWith(GrblProtocol.CmdProbeToward, StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// A height map reads the input where its first probe starts. Later probes are
+        /// queued behind their moves, so GRBL's own check covers those.
+        /// </summary>
+        [Fact]
+        public async Task AHeightMapFromATriggeredInput_FailsBeforeTheFirstProbe()
+        {
+            using var machine = CreateMockMachine();
+            machine.PinStateProbe = true;
+            var controller = CreateController(machine);
+            controller.LoadGrid(new ProbeGrid(10.0, new Vector2(0, 0), new Vector2(10, 10)));
+            var errors = new List<ControllerError>();
+            controller.ErrorOccurred += errors.Add;
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            try
+            {
+                await controller.StartAsync(cts.Token);
+            }
+            catch (InvalidOperationException)
+            {
+                // Whether StartAsync rethrows is not what this tests; the state and error are.
+            }
+
+            Assert.Equal(ControllerState.Failed, controller.State);
+            Assert.Contains(errors, e => e.Message == ControllerConstants.ErrorProbeAlreadyTriggered);
+            Assert.DoesNotContain(
+                machine.SentCommands,
+                c => c.StartsWith(GrblProtocol.CmdProbeToward, StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// A height map may start with the tip resting on the board. The input is read after
+        /// the run's own retract, which lifts it clear, so that start is not refused.
+        /// </summary>
+        [Fact]
+        public async Task AHeightMap_WhoseInputClearsOnTheRetract_Probes()
+        {
+            using var machine = CreateMockMachine();
+            machine.PinStateProbe = true;
+            var controller = CreateController(machine);
+            controller.LoadGrid(new ProbeGrid(10.0, new Vector2(0, 0), new Vector2(10, 10)));
+            machine.LineSent += line =>
+            {
+                if (line.StartsWith(GrblProtocol.CmdMachineCoords, StringComparison.Ordinal) && line.Contains(" Z"))
+                {
+                    machine.PinStateProbe = false;
+                }
+                if (line.StartsWith(GrblProtocol.CmdProbeToward, StringComparison.Ordinal))
+                {
+                    machine.SimulateProbeFinished(new Vector3(0, 0, MeasuredHeight), true);
+                }
+            };
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await controller.StartAsync(cts.Token);
+
+            Assert.Equal(ControllerState.Completed, controller.State);
+        }
+
+        /// <summary>
+        /// A later point's probe is queued behind its moves, so only GRBL's own check stops it.
+        /// The run reports its ALARM:4 as a triggered probe input, not as a machine that stopped.
+        /// </summary>
+        [Fact]
+        public async Task ALaterProbeThatAlarms_FailsTheRunNamingTheProbeInput()
+        {
+            using var machine = CreateMockMachine();
+            var controller = CreateController(machine);
+            controller.LoadGrid(new ProbeGrid(10.0, new Vector2(0, 0), new Vector2(10, 10)));
+            int probes = 0;
+            machine.LineSent += line =>
+            {
+                if (!line.StartsWith(GrblProtocol.CmdProbeToward, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                if (++probes == 1)
+                {
+                    machine.SimulateProbeFinished(new Vector3(0, 0, MeasuredHeight), true);
+                    return;
+                }
+
+                // In Machine's order: the ALARM line, then the status that reads Alarm.
+                machine.Alarm = new Core.Communication.GrblAlarm(
+                    Core.Communication.GrblAlarm.ProbeInitialState, DuringProbeCycle: true);
+                machine.Status = GrblProtocol.StatusAlarm;
+            };
+            var errors = new List<ControllerError>();
+            controller.ErrorOccurred += errors.Add;
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            try
+            {
+                await controller.StartAsync(cts.Token);
+            }
+            catch (TimeoutException)
+            {
+                // Whether StartAsync rethrows is not what this tests; the state and error are.
+            }
+
+            Assert.Equal(ControllerState.Failed, controller.State);
+            Assert.Contains(errors, e => e.Message == ControllerConstants.ErrorProbeAlreadyTriggered);
+        }
+
+        /// <summary>
+        /// GRBL reads Idle until it starts a move it was just sent, such as a macro's lift
+        /// after the last probe. The single probe reads the input only once the tool has
+        /// stopped, so the touch the lift ends does not refuse it.
+        /// </summary>
+        [Fact]
+        public async Task ASingleProbeRightAfterAQueuedLift_ReadsTheInputOnceStopped()
+        {
+            using var machine = CreateMockMachine();
+            machine.PinStateProbe = true;
+            var controller = CreateController(machine);
+            machine.LineSent += line =>
+            {
+                if (line.StartsWith(GrblProtocol.CmdProbeToward, StringComparison.Ordinal))
+                {
+                    machine.SimulateProbeFinished(new Vector3(0, 0, MeasuredHeight), true);
+                }
+            };
+
+            int probeCyclesOpenWhileWaiting = -1;
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(StatusPoll.IntervalMs);
+                machine.Status = GrblProtocol.StatusRun;
+                await Task.Delay(StatusPoll.IntervalMs * 3);
+                probeCyclesOpenWhileWaiting = machine.ProbeStartCount - machine.ProbeStopCount;
+                machine.PinStateProbe = false;
+                machine.Status = GrblProtocol.StatusIdle;
+            });
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var (success, _) = await controller.ProbeZSingleAsync(cts.Token);
+
+            Assert.True(success);
+
+            // Open while it waits, so the screens' busy checks refuse a jog or a job start then.
+            Assert.Equal(1, probeCyclesOpenWhileWaiting);
+        }
+
+        /// <summary>A single probe cancelled before its move goes out stops nothing and sends nothing.</summary>
+        [Fact]
+        public async Task ASingleProbeCancelledBeforeItIsSent_IsCancelledAndSendsNothing()
+        {
+            using var machine = CreateMockMachine();
+            var controller = CreateController(machine);
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => controller.ProbeZSingleAsync(cts.Token));
+
+            Assert.Equal(0, machine.ProbeStartCount);
+            Assert.Equal(0, machine.FeedHoldCount);
+            Assert.Equal(0, machine.SoftResetCount);
+            Assert.DoesNotContain(
+                machine.SentCommands,
+                c => c.StartsWith(GrblProtocol.CmdProbeToward, StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// Stop while the single probe waits for a jog still running: GRBL would have run the
+        /// probe behind it, so the stop has to stop that move too, as it did before the wait.
+        /// </summary>
+        [Fact]
+        public async Task StoppingASingleProbeWhileAMoveRuns_StopsTheMachine()
+        {
+            using var machine = CreateMockMachine();
+            machine.Status = GrblProtocol.StatusRun;
+            var controller = CreateController(machine);
+            using var cts = new CancellationTokenSource(StatusPoll.IntervalMs * 3);
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => controller.ProbeZSingleAsync(cts.Token));
+
+            Assert.True(machine.SoftResetCount > 0, "the move the probe waited on was left running");
+            Assert.DoesNotContain(
+                machine.SentCommands,
+                c => c.StartsWith(GrblProtocol.CmdProbeToward, StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// A reset during the settle wait closes the probe cycle. The probe must not then go
+        /// down after the operator reset the machine.
+        /// </summary>
+        [Fact]
+        public async Task AResetDuringTheSettleWait_SendsNoProbe()
+        {
+            using var machine = CreateMockMachine();
+            var controller = CreateController(machine);
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(StatusPoll.IntervalMs * 2);
+                machine.SoftReset();
+            });
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var refusal = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => controller.ProbeZSingleAsync(cts.Token));
+
+            Assert.Equal(ControllerConstants.ErrorProbeCycleNotOpen, refusal.Message);
+            Assert.DoesNotContain(
+                machine.SentCommands,
+                c => c.StartsWith(GrblProtocol.CmdProbeToward, StringComparison.Ordinal));
         }
     }
 }

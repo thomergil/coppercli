@@ -23,6 +23,9 @@ namespace coppercli.Tests
         /// <summary>The enclosure prompt has an empty Title, so this stands in for one.</summary>
         private const string DoorLabel = "<door>";
 
+        /// <summary>How far the tool lifts off CreateController's setter after each touch, in mm.</summary>
+        private const double SetterRetract = 1.0;
+
         private static MockMachine CreateMockMachine()
         {
             return new MockMachine
@@ -52,7 +55,7 @@ namespace coppercli.Tests
                     ProbeDepth = 50,
                     FastFeed = 200,
                     SlowFeed = 20,
-                    Retract = 1.0
+                    Retract = SetterRetract
                 } : null);
         }
 
@@ -495,6 +498,291 @@ namespace coppercli.Tests
 
             Assert.Equal(1, machine.ProbeStartCount);
             Assert.False(probeBeforeArrival);
+        }
+
+        /// <summary>
+        /// A probe started from a triggered input makes GRBL alarm, which ends the job and
+        /// loses the homed position. At the setter the tool stands where the probe starts, so
+        /// the run asks the operator to clear the input first, reads it again after each
+        /// answer, and probes only once it reads clear.
+        /// </summary>
+        [Fact]
+        public async Task ATriggeredProbeInput_IsClearedBeforeTheSetterProbe()
+        {
+            using var machine = CreateMockMachine();
+            machine.PinStateProbe = true;
+            var setter = (X: -100.0, Y: (double?)-50.0);
+            var controller = CreateController(machine, hasToolSetter: true, toolSetterPos: setter);
+
+            int probesSentWhileTriggered = 0;
+            machine.LineSent += line =>
+            {
+                if (line.StartsWith(CmdProbeToward, StringComparison.Ordinal))
+                {
+                    probesSentWhileTriggered += machine.PinStateProbe ? 1 : 0;
+                    machine.LastProbePosMachine = new Vector3(setter.X, setter.Y!.Value, -20);
+                    machine.SimulateProbeFinished(new Vector3(), true);
+                }
+            };
+
+            var prompts = new List<(string Title, ToolChangePhase Phase, int ProbesStarted)>();
+            controller.UserInputRequired += request =>
+            {
+                prompts.Add((request.Title, controller.Phase, machine.ProbeStartCount));
+                if (request.Title != ToolChangeProbeTriggeredTitle)
+                {
+                    // The tool-change prompt: the setter probe has run, which is all this tests.
+                    request.OnResponse(OptionAbort);
+                    return;
+                }
+
+                // The first Continue comes without the magnet moved, so the run must ask again.
+                if (prompts.Count == 2)
+                {
+                    machine.PinStateProbe = false;
+                }
+                request.OnResponse(OptionContinue);
+            };
+
+            Assert.False(await controller.HandleToolChangeAsync(CreateToolChangeInfo()));
+
+            Assert.Equal(
+                new[] { ToolChangeProbeTriggeredTitle, ToolChangeProbeTriggeredTitle, ToolChangePromptTitle },
+                prompts.Select(p => p.Title));
+            Assert.All(prompts.Take(2), p =>
+            {
+                Assert.Equal(ToolChangePhase.WaitingForProbeClear, p.Phase);
+                Assert.Equal(0, p.ProbesStarted);
+            });
+            Assert.Equal(0, probesSentWhileTriggered);
+            Assert.True(machine.ProbeStartCount > 0, "the setter probe never ran once the input cleared");
+        }
+
+        /// <summary>Abort at that prompt is the operator's abort, and nothing is probed.</summary>
+        [Fact]
+        public async Task AbortingTheProbeInputPrompt_CancelsWithoutProbing()
+        {
+            using var machine = CreateMockMachine();
+            machine.PinStateProbe = true;
+            var controller = CreateController(
+                machine, hasToolSetter: true, toolSetterPos: (X: -100.0, Y: (double?)-50.0));
+            controller.UserInputRequired += request => request.OnResponse(OptionAbort);
+
+            Assert.False(await controller.HandleToolChangeAsync(CreateToolChangeInfo()));
+
+            Assert.Equal(ControllerState.Cancelled, controller.State);
+            Assert.Equal(0, machine.ProbeStartCount);
+        }
+
+        /// <summary>
+        /// A setter probe that finds nothing is a failure, not an abort: ended as Cancelled,
+        /// both screens told the operator they had aborted, and the tool was left at the
+        /// bottom of the probe with no lift.
+        /// </summary>
+        [Fact]
+        public async Task ASetterProbeWithNoContact_FailsAndLifts()
+        {
+            using var machine = CreateMockMachine();
+            var controller = CreateController(
+                machine, hasToolSetter: true, toolSetterPos: (X: -100.0, Y: (double?)-50.0));
+
+            int liftsBeforeProbe = -1;
+            machine.LineSent += line =>
+            {
+                if (line.StartsWith(CmdProbeToward, StringComparison.Ordinal))
+                {
+                    liftsBeforeProbe = CountSafeClearanceLifts(machine);
+                    machine.SimulateProbeFinished(new Vector3(), false);
+                }
+            };
+            var errors = new List<ControllerError>();
+            controller.ErrorOccurred += errors.Add;
+
+            Assert.False(await controller.HandleToolChangeAsync(CreateToolChangeInfo()));
+
+            Assert.Equal(ControllerState.Failed, controller.State);
+            Assert.Contains(errors, e => e.Message == ErrorToolSetterNoContact);
+            Assert.True(CountSafeClearanceLifts(machine) > liftsBeforeProbe, "no lift after the failed probe");
+        }
+
+        private static int CountSafeClearanceLifts(MockMachine machine) =>
+            machine.SentCommands.Count(c =>
+                c.StartsWith(CmdMachineCoords, StringComparison.Ordinal) && c.Contains(" Z"));
+
+        /// <summary>
+        /// The new tool is measured after the operator has had their hands in the machine, so
+        /// a clip left on the bit is likeliest here; the run asks the operator to clear the
+        /// input before that probe too.
+        /// </summary>
+        [Fact]
+        public async Task ATriggeredInput_AtTheNewToolMeasure_IsClearedFirst()
+        {
+            using var machine = CreateMockMachine();
+            var setter = (X: -100.0, Y: (double?)-50.0);
+            var controller = CreateController(machine, hasToolSetter: true, toolSetterPos: setter);
+
+            int probesSentWhileTriggered = 0;
+            machine.LineSent += line =>
+            {
+                if (line.StartsWith(CmdProbeToward, StringComparison.Ordinal))
+                {
+                    probesSentWhileTriggered += machine.PinStateProbe ? 1 : 0;
+                    machine.LastProbePosMachine = new Vector3(setter.X, setter.Y!.Value, -20);
+                    machine.SimulateProbeFinished(new Vector3(), true);
+                }
+            };
+
+            var titles = new List<string>();
+            controller.UserInputRequired += request =>
+            {
+                titles.Add(request.Title);
+                if (request.Title == ToolChangePromptTitle)
+                {
+                    // The operator fits the new bit and leaves the clip touching it.
+                    machine.PinStateProbe = true;
+                }
+                else if (request.Title == ToolChangeProbeTriggeredTitle)
+                {
+                    machine.PinStateProbe = false;
+                }
+                request.OnResponse(OptionContinue);
+            };
+
+            Assert.True(await controller.HandleToolChangeAsync(CreateToolChangeInfo()));
+
+            Assert.Equal(new[] { ToolChangePromptTitle, ToolChangeProbeTriggeredTitle }, titles);
+            Assert.Equal(0, probesSentWhileTriggered);
+
+            // Seek and slow probe for each tool: the new tool was measured once the input cleared.
+            Assert.Equal(4, machine.SentCommands.Count(c => c.StartsWith(CmdProbeToward, StringComparison.Ordinal)));
+        }
+
+        /// <summary>
+        /// The slow probe starts from the lift off the setter. A setter still pressed there
+        /// would alarm with words that blame the magnet, so the run names the setter instead.
+        /// </summary>
+        [Fact]
+        public async Task ASetterStillPressedAfterTheLift_FailsNamingTheSetter()
+        {
+            using var machine = CreateMockMachine();
+            var setter = (X: -100.0, Y: (double?)-50.0);
+            var controller = CreateController(machine, hasToolSetter: true, toolSetterPos: setter);
+
+            int probesSent = 0;
+            machine.LineSent += line =>
+            {
+                if (line.StartsWith(CmdProbeToward, StringComparison.Ordinal))
+                {
+                    probesSent++;
+                    machine.LastProbePosMachine = new Vector3(setter.X, setter.Y!.Value, -20);
+                    machine.SimulateProbeFinished(new Vector3(), true);
+
+                    // The setter's switch does not release when the tool lifts.
+                    machine.PinStateProbe = true;
+                }
+            };
+            var errors = new List<ControllerError>();
+            controller.ErrorOccurred += errors.Add;
+            controller.UserInputRequired += request => request.OnResponse(OptionAbort);
+
+            Assert.False(await controller.HandleToolChangeAsync(CreateToolChangeInfo()));
+
+            Assert.Equal(ControllerState.Failed, controller.State);
+            Assert.Contains(errors, e => e.Message == string.Format(ErrorToolSetterStillPressed, SetterRetract));
+            Assert.Equal(1, probesSent);
+        }
+
+        /// <summary>
+        /// The control for ASetterStillPressedAfterTheLift_FailsNamingTheSetter: the setter is
+        /// pressed at contact and released by the lift, so a check made before the lift would
+        /// fail every tool change.
+        /// </summary>
+        [Fact]
+        public async Task ASetterThatReleasesOnTheLift_IsMeasuredWithBothProbes()
+        {
+            using var machine = CreateMockMachine();
+            var setter = (X: -100.0, Y: (double?)-50.0);
+            var controller = CreateController(machine, hasToolSetter: true, toolSetterPos: setter);
+
+            int probesSent = 0;
+            machine.LineSent += line =>
+            {
+                if (line.StartsWith(CmdProbeToward, StringComparison.Ordinal))
+                {
+                    probesSent++;
+                    machine.LastProbePosMachine = new Vector3(setter.X, setter.Y!.Value, -20);
+                    machine.SimulateProbeFinished(new Vector3(), true);
+                    machine.PinStateProbe = true;
+                }
+                else if (machine.PinStateProbe
+                    && line.StartsWith(CmdMachineCoords, StringComparison.Ordinal) && line.Contains(" Z"))
+                {
+                    // The setter releases once the tool has risen, not when the lift is sent.
+                    machine.Status = StatusRun;
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(StatusPoll.IntervalMs * 3);
+                        machine.PinStateProbe = false;
+                        machine.Status = StatusIdle;
+                    });
+                }
+            };
+            var errors = new List<ControllerError>();
+            controller.ErrorOccurred += errors.Add;
+            controller.UserInputRequired += request => request.OnResponse(OptionAbort);
+
+            await controller.HandleToolChangeAsync(CreateToolChangeInfo());
+
+            Assert.Empty(errors);
+            Assert.Equal(2, probesSent);
+        }
+
+        /// <summary>
+        /// The input arrives on the status poll, so the report in hand when the operator answers
+        /// predates them clearing it. The run waits for the reading to catch up rather than
+        /// asking again at once.
+        /// </summary>
+        [Fact]
+        public async Task AContinueJustAfterClearingTheInput_IsNotAskedAgain()
+        {
+            using var machine = CreateMockMachine();
+            machine.PinStateProbe = true;
+            var setter = (X: -100.0, Y: (double?)-50.0);
+            var controller = CreateController(machine, hasToolSetter: true, toolSetterPos: setter);
+            machine.LineSent += line =>
+            {
+                if (line.StartsWith(CmdProbeToward, StringComparison.Ordinal))
+                {
+                    machine.LastProbePosMachine = new Vector3(setter.X, setter.Y!.Value, -20);
+                    machine.SimulateProbeFinished(new Vector3(), true);
+                }
+            };
+
+            var titles = new List<string>();
+            controller.UserInputRequired += request =>
+            {
+                titles.Add(request.Title);
+                if (request.Title != ToolChangeProbeTriggeredTitle)
+                {
+                    request.OnResponse(OptionAbort);
+                    return;
+                }
+
+                // The next report, not the one in hand, shows the input clear. GRBL goes quiet
+                // until then, so the wait cannot count its reports out first on a slow run.
+                machine.Poll.Answering = false;
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(StatusPoll.IntervalMs);
+                    machine.PinStateProbe = false;
+                    machine.Poll.Answering = true;
+                });
+                request.OnResponse(OptionContinue);
+            };
+
+            await controller.HandleToolChangeAsync(CreateToolChangeInfo());
+
+            Assert.Equal(new[] { ToolChangeProbeTriggeredTitle, ToolChangePromptTitle }, titles);
         }
     }
 }

@@ -1,4 +1,6 @@
+using System;
 using System.Globalization;
+using System.IO;
 
 namespace coppercli.Core.Util
 {
@@ -9,8 +11,9 @@ namespace coppercli.Core.Util
     /// </summary>
     public static class Constants
     {
-        /// <summary>Parses decimals from G-code and GRBL replies with '.' as the
-        /// separator, whatever the system locale is.</summary>
+        /// <summary>Parses decimals from G-code and saved height maps with '.' as the
+        /// separator, whatever the system locale is. GRBL's replies are read by
+        /// <see cref="GrblNumber"/>.</summary>
         public static readonly NumberFormatInfo DecimalParseFormat = new() { NumberDecimalSeparator = "." };
 
         /// <summary>Writes decimals into G-code with '.' as the separator and three
@@ -69,9 +72,28 @@ namespace coppercli.Core.Util
         /// controllers send garbage while initializing.</summary>
         public const int ErrorGracePeriodMs = 200;
 
+        /// <summary>
+        /// The folder coppercli writes its logs to: the executable's, for ordinary and
+        /// single-file builds alike (Assembly.Location is empty in a single-file app), so a log
+        /// never lands in whatever folder coppercli was started from.
+        /// </summary>
+        public static string LogDirectory => AppContext.BaseDirectory;
+
         /// <summary>Written when the LogTraffic setting is on, holding every line sent and
         /// received.</summary>
         public const string SerialTrafficLogFile = "serial_traffic.log";
+
+        public static string SerialTrafficLogPath => Path.Combine(LogDirectory, SerialTrafficLogFile);
+
+        /// <summary>{0} is the file's path.</summary>
+        public const string ErrorTrafficLogNotOpened = "Could not write the traffic log to {0}. Check that the folder can be written to.";
+
+        /// <summary>
+        /// The longest line read from the machine. GRBL's longest, a status report with every
+        /// field, runs to about 150 characters; a longer line is noise and is dropped. The bound
+        /// keeps one such line from holding memory without end, or from taking long to parse.
+        /// </summary>
+        public const int MaxReceivedLineLength = 1024;
 
         public const int CommandDelayMs = 200;
 
@@ -169,6 +191,9 @@ namespace coppercli.Core.Util
         /// <summary>How far the tool lifts after touching the setter, in mm.</summary>
         public const double ToolSetterRetract = 10.0;
 
+        /// <summary>How far below the seek probe's contact the slow probe may travel, in mm.</summary>
+        public const double ToolSetterSlowProbeOvertravel = 1.0;
+
         /// <summary>How many lines before an M6 are searched for its Tn tool
         /// number.</summary>
         public const int ToolInfoSearchLines = 10;
@@ -242,6 +267,15 @@ namespace coppercli.Core.Util
 
         /// <summary>Millimeters. The shortest piece BoardDivision.Pieces splits a move into at a section line.</summary>
         public const double SectionEdgeToleranceMm = 0.01;
+
+        // GRBL's code tables have no sentence for this code. {0} is the code.
+        public const string ErrorUnknownGrblError = "Unknown Error: {0}";
+        public const string ErrorUnknownGrblAlarm = "Unknown Alarm: {0}";
+
+        public const string ErrorGarbledLine = "Ignored a garbled line from the machine. Check the cable.";
+
+        /// <summary>{0} is the line.</summary>
+        public const string ErrorBadProbeLine = "Could not read a probe result from the machine: '{0}'. Check the cable.";
 
         /// <summary>{0} is MaxSectionsPerAxis.</summary>
         public const string ErrorSectionCountFormat = "Divide the board into 1 to {0} columns and 1 to {0} rows.";

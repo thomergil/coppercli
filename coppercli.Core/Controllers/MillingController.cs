@@ -361,7 +361,7 @@ namespace coppercli.Core.Controllers
                 return ErrorAlarmBeforeStart;
             }
 
-            return MachineWait.IsUnavailable(machine) ? ErrorMachineNotResponding : ErrorMachineNotSettled;
+            return MachineWait.GetUnavailableReason(machine) ?? ErrorMachineNotSettled;
         }
 
         private async Task HomeIfNeededAsync(CancellationToken ct)

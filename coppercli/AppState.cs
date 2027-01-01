@@ -64,6 +64,12 @@ namespace coppercli
         public static MachineSettings Settings { get; set; } = null!;
         public static SessionState Session { get; set; } = null!;
 
+        /// <summary>
+        /// True when the machine is reached over the network: through a coppercli server's
+        /// proxy, or a network-attached controller, rather than a serial port on this computer.
+        /// </summary>
+        public static bool IsNetworkConnection => Settings.ConnectionType == ConnectionType.Ethernet;
+
         // Created on first use, because Machine is assigned during startup.
         private static MillingController? _millingController;
         public static MillingController Milling =>

@@ -11,12 +11,18 @@ namespace coppercli.Core.Util
         public const string ResponseProbePrefix = "[PRB:";
         public const string ResponseAlarmPrefix = "ALARM";
 
+        /// <summary>The text before the number in ALARM:N. GRBL 0.9 names its alarms instead.</summary>
+        public const string ResponseAlarmCodePrefix = ResponseAlarmPrefix + ":";
+
         /// <summary>
         /// What GRBL prints after a restart that leaves it locked: after an alarm, after
         /// sleep, and at power-up on a machine that must home. Each means the position homing
         /// set may be lost.
         /// </summary>
         public const string ResponseAlarmLock = "[MSG:'$H'|'$X' to unlock]";
+
+        /// <summary>What GRBL prints when $X has cleared an alarm.</summary>
+        public const string ResponseUnlocked = "[MSG:Caution: Unlocked]";
         public const string ResponseGrblPrefix = "grbl";   // GRBL prints "Grbl"; matched ignoring case
         public const string ResponseTloPrefix = "[TLO:";
         public const string ResponseG54Prefix = "[G54:";   // $# reports the G54 offset itself
@@ -24,6 +30,12 @@ namespace coppercli.Core.Util
         public const string FieldOverride = "Ov";
         public const string FieldWorkCoordOffset = "WCO";
         public const string FieldPins = "Pn";
+
+        // The letters in the Pn: field, each present while its input is triggered.
+        public const char PinLimitX = 'X';
+        public const char PinLimitY = 'Y';
+        public const char PinLimitZ = 'Z';
+        public const char PinProbe = 'P';
         public const string FieldFeed = "F";
         public const string FieldFeedSpindle = "FS";
         public const string FieldMachinePos = "MPos";

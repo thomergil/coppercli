@@ -1,4 +1,4 @@
-# Architecture Contract — v2
+# Architecture Contract — v3
 
 > Binding. The conforming pass treats every clause here as law. Changing a contract
 > bumps its version and adds a History entry under `.architecture/history/`.
@@ -65,7 +65,7 @@ coppercli's tool-change logic has no reference implementation.
 
 ## Interfaces
 
-### controllers → machine · v10 · kind: function · contract: `coppercli.Core/Communication/IMachine.cs` (law)
+### controllers → machine · v11 · kind: function · contract: `coppercli.Core/Communication/IMachine.cs` (law)
 Every controller reaches the machine only through `IMachine`. That interface file is the
 contract; do not restate it here. It exists so controllers are testable without hardware;
 `coppercli.Tests/Fakes/` supplies the doubles.
@@ -76,7 +76,7 @@ contract; do not restate it here. It exists so controllers are testable without 
   `MachineWait.IsUnavailable` includes alarm, each `DoorState`, asleep and no link.
   Hold is *not* in it. So `WaitForIdleAsync` cannot wait out a door, and a caller that must
   wait one out gets its own wait (`WaitForDoorReleasedAsync`, and the report-counted
-  catch-up inside `ReleaseDoorHoldAsync`). See rule `waits-do-not-abort-on-awaited-state`.
+  catch-up `WaitForReadingToCatchUpAsync` inside `ReleaseDoorHoldAsync`). See rule `waits-do-not-abort-on-awaited-state`.
 - **v3:** the door has more than two states. `MachineWait.GetDoorState` returns which one
   as a `DoorState`; the predicates behind it are private, so one function reads the
   partition.
@@ -154,6 +154,16 @@ contract; do not restate it here. It exists so controllers are testable without 
   because they can change between runs. `IMachine.File` is the same instance until the file
   is replaced, so a run detects a rebuilt G-code by comparing references; `Machine.SetFile`
   copies the lines it is given. See `eta-from-where-the-tool-is`.
+- **v11:** `IMachine.PinStateProbe` is the `Pn:` P reading after GRBL's probe-pin invert (`$6`), the input GRBL
+  tests at a probe's start. `IMachine.Alarm` (`GrblAlarm`: `Code`, `DuringProbeCycle`) is the
+  alarm GRBL announced, null when not alarmed. `MachineWait.IsAlarm` is true for a recorded
+  alarm before the status reads Alarm, so `GetActivity`, `IsUnavailable` and `NeedsAttention`
+  see it. `MachineWait.GetUnavailableReason` is the one place an unavailable machine becomes
+  the operator's words (named alarm, else `ErrorMachineNotResponding`);
+  `AwaitReplyOrTimeoutAsync`, `MoveAndConfirmAsync`, `ProbeController` and
+  `MillingController` use it. `MachineWait.RequireProbeClear` refuses a triggered input (rule
+  `probe-input-read-where-the-probe-starts`). `WaitForProbeReadingToCatchUpAsync` waits up
+  to `SwitchReadingCatchUpReports` status reports for the probe reading to change. See `probe-input-triggered-before-the-probe`.
 - **GAP:** the `IMachine` interface stops at Core. `AppState.Machine`, `CncWebServer._machine`,
   `MachineCommands`, and `JogHelpers` are all typed to the concrete `Machine`, because
   `IMachine` was scoped to what controllers need — it lacks `Connect`/`Disconnect`,
@@ -172,7 +182,7 @@ contract; do not restate it here. It exists so controllers are testable without 
   client disconnect, so the spindle is stopped by the other side; the process teardown is
   what is skipped.) Some events have no subscribers at all.
 
-### ui → controllers · v8 · kind: function + event · contract: `coppercli.Core/Controllers/IController.cs` (law)
+### ui → controllers · v9 · kind: function + event · contract: `coppercli.Core/Controllers/IController.cs` (law)
 Both UIs start a workflow by configuring a controller, subscribing to its four events
 (`StateChanged`, `ProgressChanged`, `UserInputRequired`, `ErrorOccurred`), and awaiting
 `StartAsync`. Events are **synchronous** — the handler runs inline and the controller waits,
@@ -182,6 +192,12 @@ so a handler must not block on the UI thread's own input loop.
   `TryTransitionTo` where another thread may already have made the transition — an
   operator's pause arriving between a test and a `TransitionTo` would otherwise throw out
   of the run they were intervening in.
+- **v9:** a tool-setter probe with no contact throws, so the tool change ends Failed; false
+  from `HandleToolChangeAsync` means only an operator abort. Whenever a tool change does not
+  complete, the terminal shows every `ControllerError` it emitted, in order, and waits for
+  Enter (`MenuHelpers.ShowRunErrorAndWait`). `ProbeZSingleAsync` opens the probe cycle before
+  its steady-Idle wait, so the server's busy checks see the probe during the wait. See
+  `probe-input-triggered-before-the-probe`.
 - **v8:** `MillingController.Estimate` (`JobEstimate`) is a run's one measure of progress
   and time left, and both UIs show it. It holds the share of the run's move time already
   done, and the move time left at GRBL's overrides. It comes from `JobTimeline`, from where
@@ -256,7 +272,7 @@ so a handler must not block on the UI thread's own input loop.
   with presentation only. The workflows run in Core, but the repeated setup sequence has
   already produced differences between the two UIs (see `stale-work-zero-and-height-map`).
 
-### machine → GRBL · v6 · kind: serial wire protocol · contract: `coppercli.Core/Util/GrblProtocol.cs` (law)
+### machine → GRBL · v7 · kind: serial wire protocol · contract: `coppercli.Core/Util/GrblProtocol.cs` (law)
 Status strings, real-time bytes, and command words are named there and nowhere else.
 Targets GRBL 1.1f; 0.8/0.9/1.0 are known-incompatible.
 - Every number sent to the machine is formatted through `GCodeFormat.Inv`; see rule
@@ -287,6 +303,14 @@ Targets GRBL 1.1f; 0.8/0.9/1.0 are known-incompatible.
 - **v6:** `$$` (`CmdViewSettings`) lists GRBL's settings, one `$<number>=<value>` line each,
   then `ok`. `Machine` keeps each as it arrives and clears them on disconnect.
   `SettingMaxRateX`, `Y` and `Z` name the top speeds.
+- **v7:** `Machine` sets `Alarm` on an `ALARM:N` line (`DuringProbeCycle` read before the probe
+  mode resets) and clears it when the status leaves Alarm, on `[MSG:Caution: Unlocked]`
+  (`ResponseUnlocked`), at GRBL's restart banner, and on disconnect. `ALARM:4` during coppercli's own
+  probe (always toward the work) means the input was already triggered; from a file's
+  `G38.4/5` it means the opposite. `ParseStatus` publishes pins and position, then the state
+  word, then increments `StatusReportCount`. A received line that is not printable ASCII is
+  dropped and reported (`Constants.ErrorGarbledLine`), never cleaned; nothing on the receive
+  thread throws. See `probe-input-triggered-before-the-probe`, `garbled-line-dropped-not-cleaned`.
 
 ### proxy → TCP clients · v2 · kind: tcp · port 34000
 `SerialProxy` re-exports the raw serial stream to one TCP client at a time, so a remote TUI
@@ -575,12 +599,14 @@ spelling stays in `WebConstants.cs`; `ComputeProbeState` only names it.
   `InterpolateZ` sets the commanded Z of every cutting move, and a non-finite origin would
   make it applicable to any job.
 
-### build → release artifact · v2 · kind: ci/shell · contract: `.github/workflows/release.yml`
+### build → release artifact · v3 · kind: ci/shell · contract: `.github/workflows/release.yml`
 A tag `v*` builds self-contained single-file executables for `win-x64`, `osx-arm64`,
 `osx-x64`, `linux-x64`. Every file the app loads at runtime must be either an
 `EmbeddedResource` or present in the shipped artifact.
-The GRBL CSVs and default `machine-profiles.yaml` are embedded. A sidecar
-`machine-profiles.yaml` overrides the default. `ReleaseResourceTests` checks the embedded
+The GRBL CSVs and default `machine-profiles.yaml` are embedded. **v3:** a
+`machine-profiles.yaml` beside the executable overrides the default; none is read from the
+working directory, because a profile sets the tool-setter position and a downloaded project
+the app starts in is untrusted. `ReleaseResourceTests` checks the embedded
 data because the Unix archives and Windows portable download ship only the executable.
 See `release-single-file-omitted-default-data`.
 - **GAP:** `scripts/build-release.sh` + `create-release.sh` implement a second, local
@@ -1053,8 +1079,8 @@ Keep the feature out of user documentation. See `2026-12-08-macro-usage-undocume
   that is harmless when it is not: a stop sends `$X` unconditionally, because GRBL ignores
   it on a machine that is not alarmed and nothing then has to decide whether it is.
   `Status` is for saying what the machine is doing. Waiting for the status to catch up
-  is allowed only for the door switch, which is not a command
-  (`MachineWait`'s use of `DoorReadingCatchUpReports`).
+  is allowed only for inputs the operator sets and no command answers: the door switch and
+  the probe input (`MachineWait.WaitForReadingToCatchUpAsync`, `SwitchReadingCatchUpReports`).
   **An alarmed machine reports no Door state; `error:13` is the door signal.** GRBL 1.1
   stays in `Alarm` with the door open and refuses `$X` and `$H` with `error:13`
   (`GrblRejection.DoorOpen`) until it closes; `Pn:D` depends on the board. Retrying on a
@@ -1070,6 +1096,13 @@ Keep the feature out of user documentation. See `2026-12-08-macro-usage-undocume
   _History: automatic-door-release-and-unverified-homing, status-read-as-a-command-answer,
   alarmed-machine-hides-an-open-door._
 
+- **probe-input-read-where-the-probe-starts** *(error)* — code reads `PinStateProbe` to refuse a
+  probe only through `MachineWait.RequireProbeClear`, with the machine stopped where that probe starts;
+  for a probe queued behind a move, GRBL's `ALARM:4`, worded by `GetUnavailableReason`, is the
+  guard. _Check: reader judgment of every `PinStateProbe` read;
+  `coppercli.Tests/ProbeControllerTests.cs`, `ToolChangeControllerTests.cs`._
+  _History: probe-input-triggered-before-the-probe._
+
 - **no-live-collections-across-threads** *(error)* — never expose a live mutable collection
   to another thread; own it and hand out snapshots. `Queue.Synchronized` does not
   make a check-then-take safe. Cleanup in a `finally` must never throw over the error that
@@ -1083,7 +1116,8 @@ Keep the feature out of user documentation. See `2026-12-08-macro-usage-undocume
   the loaders still return empty/null without reporting it. _Check: reader judgment of the load paths._
 
 - **single-file-assets-carry-default-data** *(error)* — every default file read at runtime
-  by a bare executable download is embedded. A sidecar may override it. _Check:
+  by a bare executable download is embedded. A sidecar beside the executable may override
+  it. _Check:
   `ReleaseResourceTests` and a bare-executable smoke test._ _History:
   release-single-file-omitted-default-data._
 

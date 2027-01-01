@@ -192,6 +192,12 @@ namespace coppercli.Tests.Fakes
 
         public Vector3 LastProbePosMachine { get; private set; } = new Vector3();
 
+        /// <inheritdoc/>
+        public bool PinStateProbe { get; set; }
+
+        /// <inheritdoc/>
+        public GrblAlarm? Alarm { get; private set; }
+
 #pragma warning disable CS0067 // Event is never used (required by interface)
         public event Action<string>? StatusReceived;
         public event Action<Vector3, bool>? ProbeFinished;
@@ -349,6 +355,10 @@ namespace coppercli.Tests.Fakes
             if (DoorModel.ResetAlarms(Status, StatusSubState))
             {
                 SimulateAlarm();
+
+                // GRBL prints its banner after the reset, which ends the alarm that was named;
+                // it comes back alarmed with no code.
+                Alarm = null;
             }
             else
             {
@@ -358,15 +368,23 @@ namespace coppercli.Tests.Fakes
             OperatingModeChanged?.Invoke();
         }
 
+        /// <summary>
+        /// As Machine does: an open cycle is Probe mode, which a reset ends. ProcessProbeAsync
+        /// drives the probe from the G38 line, not from this call.
+        /// </summary>
         public bool ProbeStart()
         {
-            // ProcessProbeAsync drives the probe from the G38 line, not from this call.
+            Mode = OperatingMode.Probe;
             return true;
         }
 
         public void ProbeStop()
         {
             // Nothing to stop: ProcessProbeAsync runs the probe to completion.
+            if (Mode == OperatingMode.Probe)
+            {
+                Mode = OperatingMode.Manual;
+            }
         }
 
         private async Task ProcessCommandAsync(string line)
@@ -515,6 +533,15 @@ namespace coppercli.Tests.Fakes
 
         private async Task ProcessProbeAsync(string line)
         {
+            // GRBL tests the input before the probe moves: a probe toward the work must start
+            // clear, a probe away (G38.4, G38.5) triggered.
+            bool probesAway = GCodeWords.Axis(line, 'G') is GCodeNumbers.ProbeAway or GCodeNumbers.ProbeAwayNoError;
+            if (PinStateProbe != probesAway)
+            {
+                SimulateAlarm(GrblAlarm.ProbeInitialState, duringProbeCycle: true);
+                return;
+            }
+
             // Every probe finds the surface; this fake never reports a probe that missed.
             var probeZ = WorkPosition.Z - 5.0;
             await SimulateMoveAsync(
@@ -664,7 +691,15 @@ namespace coppercli.Tests.Fakes
         private void SetStatus(string status)
         {
             int colon = status.IndexOf(':');
-            Status = colon < 0 ? status : status.Substring(0, colon);
+            string word = colon < 0 ? status : status.Substring(0, colon);
+
+            // As Machine does: the code names the alarm the machine is in, and no other.
+            if (word != GrblProtocol.StatusAlarm)
+            {
+                Alarm = null;
+            }
+
+            Status = word;
             StatusSubState = colon < 0 ? string.Empty : status.Substring(colon + 1);
             StatusChanged?.Invoke();
             StatusReceived?.Invoke($"<{status}|MPos:{MachinePosition.X:F3},{MachinePosition.Y:F3},{MachinePosition.Z:F3}>");
@@ -732,9 +767,10 @@ namespace coppercli.Tests.Fakes
         /// Clears IsHomed as Machine does on the ALARM line, or on the unlock message GRBL
         /// prints after a reset that leaves it alarmed.
         /// </summary>
-        public void SimulateAlarm(int code = 1)
+        public void SimulateAlarm(int code = 1, bool duringProbeCycle = false)
         {
             IsHomed = false;
+            Alarm = new GrblAlarm(code, duringProbeCycle);
             SetStatus($"{GrblProtocol.StatusAlarm}:{code}");
         }
 

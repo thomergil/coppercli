@@ -14,7 +14,10 @@ namespace coppercli.Core.Util
         /// <summary>Setting name, unit and description, keyed by the $n number.</summary>
         public static Dictionary<int, Tuple<string, string, string>> Settings = new Dictionary<int, Tuple<string, string, string>>();
 
-        private static bool _initialized = false;
+        // The receive thread and the runs both look codes up, and the first lookup loads the
+        // code tables.
+        private static readonly object InitLock = new();
+        private static volatile bool _initialized = false;
 
         /// <summary>
         /// Reads a quoted-CSV resource into a dictionary keyed by its first column.
@@ -95,14 +98,23 @@ namespace coppercli.Core.Util
                 return;
             }
 
-            Console.WriteLine("Loading GRBL Code Database");
+            lock (InitLock)
+            {
+                if (_initialized)
+                {
+                    return;
+                }
 
-            LoadErr(GrblErrors, "grbl_error_codes_en_US.csv");
-            LoadErr(GrblAlarms, "grbl_alarm_codes_en_US.csv");
-            LoadSettings(Settings, "grbl_setting_codes_en_US.csv");
+                LoadErr(GrblErrors, "grbl_error_codes_en_US.csv");
+                LoadErr(GrblAlarms, "grbl_alarm_codes_en_US.csv");
+                LoadSettings(Settings, "grbl_setting_codes_en_US.csv");
 
-            _initialized = true;
-            Console.WriteLine("Loaded GRBL Code Database");
+                _initialized = true;
+            }
+
+            // Logged, not printed: Initialize first runs on the first error or alarm, and
+            // console output would draw over the screen shown then.
+            Controllers.ControllerLog.Log("Loaded GRBL Code Database");
         }
 
         /// <summary>
@@ -117,24 +129,32 @@ namespace coppercli.Core.Util
 
             return dict.TryGetValue(errorCode, out string message)
                 ? message
-                : alarm ? $"Unknown Alarm: {errorCode}" : $"Unknown Error: {errorCode}";
+                : string.Format(
+                    alarm ? Constants.ErrorUnknownGrblAlarm : Constants.ErrorUnknownGrblError,
+                    errorCode);
         }
 
-        private static readonly Regex ErrorExp = new(@"error:(\d+)");
-        private static readonly Regex AlarmExp = new(@"ALARM:(\d+)");
+        // ASCII digits only: \d also matches other scripts' digits, which int parsing refuses.
+        private static readonly Regex ErrorExp = CodeAfter(GrblProtocol.ResponseErrorPrefix);
+        private static readonly Regex AlarmExp = CodeAfter(GrblProtocol.ResponseAlarmCodePrefix);
+
+        private static Regex CodeAfter(string prefix) => new(Regex.Escape(prefix) + "([0-9]+)");
 
         /// <summary>
-        /// Replaces every bare code in a line from the machine with what it means.
+        /// Replaces every bare code in a line from the machine with what it means. A number too
+        /// large to be a code is left as it came, so a garbled line cannot throw on the thread
+        /// that reads the machine.
         /// </summary>
         public static string ExpandError(string error)
         {
             Initialize();
 
-            string expanded = ErrorExp.Replace(
-                error, m => GetErrorMessage(int.Parse(m.Groups[1].Value), alarm: false));
+            string expanded = ErrorExp.Replace(error, m => Expand(m, alarm: false));
 
-            return AlarmExp.Replace(
-                expanded, m => GetErrorMessage(int.Parse(m.Groups[1].Value), alarm: true));
+            return AlarmExp.Replace(expanded, m => Expand(m, alarm: true));
         }
+
+        private static string Expand(Match code, bool alarm) =>
+            int.TryParse(code.Groups[1].Value, out int n) ? GetErrorMessage(n, alarm) : code.Value;
     }
 }

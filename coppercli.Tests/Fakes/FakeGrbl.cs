@@ -8,6 +8,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using coppercli.Core.Communication;
+using coppercli.Core.GCode;
 using coppercli.Core.Settings;
 using coppercli.Core.Util;
 
@@ -109,6 +110,14 @@ namespace coppercli.Tests.Fakes
         public double ProbeContactZ { get; set; } = -1.0;
 
         /// <summary>
+        /// The probe input reads as triggered: status reports carry Pn:P, and a probe toward the
+        /// work (G38.2, G38.3) started from it alarms with ALARM:4 instead of moving. A probe
+        /// away (G38.4, G38.5) alarms when this is false. Unlike GRBL, a probe that touches does
+        /// not set it; a test that needs the touch to stay triggered sets it.
+        /// </summary>
+        public bool ProbeInputTriggered { get; set; }
+
+        /// <summary>
         /// How long the homing cycle runs; zero finishes it before the $H is answered, for a
         /// test that does not care about the wait. GRBL drives the cycle from a loop that
         /// services no status query, so it answers nothing until the cycle ends.
@@ -141,14 +150,20 @@ namespace coppercli.Tests.Fakes
         public void SimulateHardLimit()
         {
             SetState(GrblProtocol.StatusAlarm, GrblProtocol.AlarmSubStateHardLimit);
-            Send($"{GrblProtocol.ResponseAlarmPrefix}:{GrblProtocol.AlarmSubStateHardLimit}");
+            Send($"{GrblProtocol.ResponseAlarmCodePrefix}{GrblProtocol.AlarmSubStateHardLimit}");
         }
 
         /// <summary>GRBL's message asking to be unlocked, on its own.</summary>
         public void SimulateUnlockMessage() => Send(GrblProtocol.ResponseAlarmLock);
 
+        /// <summary>A line GRBL would not send, such as noise on the line or another device.</summary>
+        public void SimulateForeignLine(string line) => Send(line, Encoding.UTF8);
+
         /// <summary>The axes are moving, as in the middle of a job or a jog.</summary>
         public void SimulateMoving() => SetState(GrblProtocol.StatusRun, string.Empty);
+
+        /// <summary>The axes stop, and the next report reads Idle.</summary>
+        public void SimulateStopped() => SetState(GrblProtocol.StatusIdle, string.Empty);
 
         /// <summary>
         /// A homing cycle failing as GRBL 1.1 reports it: the alarm, then the ok its $H
@@ -156,7 +171,7 @@ namespace coppercli.Tests.Fakes
         /// </summary>
         public void SimulateHomingFailure(int alarmCode)
         {
-            Send($"{GrblProtocol.ResponseAlarmPrefix}:{alarmCode}");
+            Send($"{GrblProtocol.ResponseAlarmCodePrefix}{alarmCode}");
             Send(GrblProtocol.ResponseOk);
             Restart(alarmed: true);
         }
@@ -322,11 +337,11 @@ namespace coppercli.Tests.Fakes
                     // idle a moment earlier refusing every G-code line that follows.
                     if (_homing)
                     {
-                        Send($"{GrblProtocol.ResponseAlarmPrefix}:{AlarmHomingReset}");
+                        Send($"{GrblProtocol.ResponseAlarmCodePrefix}{AlarmHomingReset}");
                     }
                     else if (DoorModel.ResetStopsMotion(_state, _subState))
                     {
-                        Send($"{GrblProtocol.ResponseAlarmPrefix}:{AlarmAbortCycle}");
+                        Send($"{GrblProtocol.ResponseAlarmCodePrefix}{AlarmAbortCycle}");
                     }
 
                     line.Clear();
@@ -388,7 +403,9 @@ namespace coppercli.Tests.Fakes
 
             if (DoorModel.ClearsAlarm(line, _state))
             {
+                // GRBL 1.1 announces the unlock before it answers the $X.
                 SetState(GrblProtocol.StatusIdle, string.Empty);
+                Send(GrblProtocol.ResponseUnlocked);
                 Send(GrblProtocol.ResponseOk);
                 return;
             }
@@ -450,6 +467,18 @@ namespace coppercli.Tests.Fakes
 
             if (line.StartsWith("G38.", StringComparison.Ordinal))
             {
+                // G38.2 and G38.3 start from a clear input, G38.4 and G38.5 (probing away) from
+                // a triggered one; GRBL alarms when the input is not in that state.
+                bool probesAway = GCodeWords.Axis(line, 'G') is GCodeNumbers.ProbeAway or GCodeNumbers.ProbeAwayNoError;
+                if (ProbeInputTriggered != probesAway)
+                {
+                    // GRBL 1.1 still answers the line ok: the cycle fails, the line does not.
+                    SetState(GrblProtocol.StatusAlarm, string.Empty);
+                    Send($"{GrblProtocol.ResponseAlarmCodePrefix}{GrblAlarm.ProbeInitialState}");
+                    Send(GrblProtocol.ResponseOk);
+                    return;
+                }
+
                 _z = ProbeContactZ;
                 Send(GCodeFormat.Inv($"[PRB:{_x:F3},{_y:F3},{_z:F3}:1]"));
                 Send(GrblProtocol.ResponseOk);
@@ -580,20 +609,24 @@ namespace coppercli.Tests.Fakes
         {
             string pos = GCodeFormat.Inv($"{_x:F3},{_y:F3},{_z:F3}");
             string state = _subState.Length == 0 ? _state : $"{_state}:{_subState}";
+            string pins = ProbeInputTriggered ? $"|{GrblProtocol.FieldPins}:{GrblProtocol.PinProbe}" : string.Empty;
             Send($"<{state}"
                 + $"|{GrblProtocol.FieldMachinePos}:{pos}"
                 + $"|{GrblProtocol.FieldFeedSpindle}:0,0"
+                + pins
                 + $"|{GrblProtocol.FieldWorkCoordOffset}:0.000,0.000,0.000>");
         }
 
-        private void Send(string line)
+        private void Send(string line) => Send(line, Encoding.ASCII);
+
+        private void Send(string line, Encoding encoding)
         {
             var stream = _stream;
             if (stream == null) { return; }
 
             try
             {
-                byte[] bytes = Encoding.ASCII.GetBytes(line + "\r\n");
+                byte[] bytes = encoding.GetBytes(line + "\r\n");
                 stream.Write(bytes, 0, bytes.Length);
                 stream.Flush();
             }

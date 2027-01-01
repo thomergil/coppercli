@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using coppercli.Core.Util;
 
 namespace coppercli.Helpers
 {
@@ -25,10 +26,7 @@ namespace coppercli.Helpers
             {
                 if (_logPath == null)
                 {
-                    // AppContext.BaseDirectory gives the executable's directory for both
-                    // ordinary and single-file builds; Assembly.Location returns an empty
-                    // string from a single-file app, which is how releases are published.
-                    _logPath = Path.Combine(AppContext.BaseDirectory, LogFileName);
+                    _logPath = Path.Combine(Constants.LogDirectory, LogFileName);
                 }
                 return _logPath;
             }

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using coppercli.Core.Controllers;
 using System.Threading;
@@ -361,6 +362,327 @@ namespace coppercli.Tests
                     abort < Array.FindIndex(seen, l => l.StartsWith(BannerPrefix, StringComparison.Ordinal)),
                     "ALARM:3 came after the banner: " + string.Join(" | ", seen));
                 WebServerFixture.WaitUntil(() => MachineWait.IsAlarm(machine), "the status to read Alarm after the reset");
+            }
+            finally
+            {
+                machine.Disconnect();
+            }
+        }
+
+        /// <summary>
+        /// GRBL tests the probe input before a probe moves and alarms with ALARM:4 when it is
+        /// already triggered. The machine reads the input from Pn:P, keeps the alarm's code
+        /// while it lasts, and the operator is told the probe was touching something.
+        /// </summary>
+        [Fact]
+        public async Task AProbeFromATriggeredInput_AlarmsAndIsNamed_UntilTheUnlock()
+        {
+            using var grbl = new FakeGrbl { ProbeInputTriggered = true };
+            var machine = grbl.ConnectedMachine();
+            try
+            {
+                WebServerFixture.WaitUntil(() => machine.PinStateProbe, "the status to show the probe input");
+
+                MachineWait.OpenProbeCycle(machine);
+                machine.SendLine($"{GrblProtocol.CmdProbeToward} Z-5.000 F100.0");
+                WebServerFixture.WaitUntil(() => MachineWait.IsAlarm(machine), "the probe alarm");
+
+                Assert.Equal(new GrblAlarm(GrblAlarm.ProbeInitialState, DuringProbeCycle: true), machine.Alarm);
+                Assert.Equal(
+                    ControllerConstants.ErrorProbeAlreadyTriggered, MachineWait.GetUnavailableReason(machine));
+
+                Assert.Null(await MachineWait.UnlockAsync(machine));
+                WebServerFixture.WaitUntil(() => MachineWait.IsIdle(machine), "Idle after the unlock");
+                Assert.Null(machine.Alarm);
+            }
+            finally
+            {
+                machine.Disconnect();
+            }
+        }
+
+        /// <summary>
+        /// GRBL can restart still alarmed, but the named alarm is over: blaming the probe after
+        /// a restart would send the operator to a magnet that is no longer the cause.
+        /// </summary>
+        [Fact]
+        public void ARestartAfterTheProbeAlarm_ForgetsIt()
+        {
+            using var grbl = new FakeGrbl { ProbeInputTriggered = true };
+            var machine = grbl.ConnectedMachine();
+            try
+            {
+                var lines = RecordLines(machine);
+                MachineWait.OpenProbeCycle(machine);
+                machine.SendLine($"{GrblProtocol.CmdProbeToward} Z-5.000 F100.0");
+                // The status word reads Alarm before the restart and never leaves it across it,
+                // so only the banner can forget the code.
+                WebServerFixture.WaitUntil(
+                    () => machine.Alarm != null && machine.Status == GrblProtocol.StatusAlarm, "the probe alarm");
+
+                grbl.ProbeInputTriggered = false;
+                grbl.SimulateRestart(alarmed: true);
+                WebServerFixture.WaitUntil(
+                    () => lines.Any(l => l.StartsWith(BannerPrefix, StringComparison.Ordinal)), "the restart banner");
+
+                Assert.Equal(GrblProtocol.StatusAlarm, machine.Status);
+                Assert.Null(machine.Alarm);
+            }
+            finally
+            {
+                machine.Disconnect();
+            }
+        }
+
+        /// <summary>
+        /// GRBL sends only printable ASCII. A line holding anything else is dropped whole, so no
+        /// terminal escape reaches a screen, and no noise is cleaned into an ok GRBL never sent.
+        /// </summary>
+        [Theory]
+        [InlineData("[MSG:\u001b[2JCaution\u0007]")]
+        [InlineData("[MSG:\u202ECaution\u00A0\u0663]")]
+        [InlineData("o\u0000k")]
+        public void ALineThatIsNotPrintableAscii_IsDropped(string foreign)
+        {
+            const string Next = "[MSG:Next]";
+            using var grbl = new FakeGrbl();
+            var machine = grbl.ConnectedMachine();
+            try
+            {
+                var lines = RecordLines(machine);
+                int garbledReported = 0;
+                machine.NonFatalException += message =>
+                {
+                    if (message == Constants.ErrorGarbledLine)
+                    {
+                        Interlocked.Increment(ref garbledReported);
+                    }
+                };
+                grbl.SimulateForeignLine(foreign);
+                grbl.SimulateForeignLine(Next);
+
+                WebServerFixture.WaitUntil(() => lines.Contains(Next), "the line after the dropped one");
+                WebServerFixture.WaitUntil(() => Volatile.Read(ref garbledReported) == 1, "the dropped line to be reported");
+                Assert.All(lines, l => Assert.True(l.All(c => c >= ' ' && c <= '~'), l));
+                Assert.DoesNotContain(lines, l => l.StartsWith("[MSG:", StringComparison.Ordinal) && l.Contains("Caution"));
+            }
+            finally
+            {
+                machine.Disconnect();
+            }
+        }
+
+        /// <summary>
+        /// A line far longer than GRBL sends is dropped like a garbled one, without being held
+        /// whole or parsed. This one, parsed as a status report, takes the pattern time that
+        /// grows with the square of its length, and the reading thread that would run it also
+        /// sends Stop.
+        /// </summary>
+        [Fact]
+        public void ALineLongerThanGrblSends_IsDropped_AndReadingGoesOn()
+        {
+            const string Next = "[MSG:Next]";
+            using var grbl = new FakeGrbl();
+            var machine = grbl.ConnectedMachine();
+            try
+            {
+                var lines = RecordLines(machine);
+                grbl.SimulateForeignLine("<" + new string('a', 200_000));
+                grbl.SimulateForeignLine(Next);
+
+                WebServerFixture.WaitUntil(() => lines.Contains(Next), "the line after the long one");
+                Assert.Single(lines, l => l == Constants.ErrorGarbledLine);
+                Assert.True(machine.Connected);
+            }
+            finally
+            {
+                machine.Disconnect();
+            }
+        }
+
+        public static TheoryData<string> NonFiniteStatuses => new()
+        {
+            "<Idle|MPos:NaN,0.000,0.000|FS:0,0>",
+            "<Idle|MPos:0.000," + "1" + new string('0', 400) + ",0.000|FS:0,0>",
+            "<Idle|MPos:0.000,0.000,0.000|WCO:Infinity,0.000,0.000>",
+        };
+
+        /// <summary>
+        /// A position that is not finite fails every comparison a run makes against it, so an
+        /// arrival is never confirmed. It is refused and the last position kept.
+        /// </summary>
+        [Theory]
+        [MemberData(nameof(NonFiniteStatuses))]
+        public void AStatusWithANonFinitePosition_IsRefused(string status)
+        {
+            const string Next = "[MSG:Next]";
+            using var grbl = new FakeGrbl();
+            var machine = grbl.ConnectedMachine();
+            try
+            {
+                var lines = RecordLines(machine);
+                bool everNonFinite = false;
+                machine.PositionUpdateReceived += () =>
+                {
+                    if (!IsFinite(machine.MachinePosition) || !IsFinite(machine.WorkOffset))
+                    {
+                        everNonFinite = true;
+                    }
+                };
+                grbl.SimulateForeignLine(status);
+                grbl.SimulateForeignLine(Next);
+
+                WebServerFixture.WaitUntil(() => lines.Contains(Next), "the line after the status");
+                Assert.False(Volatile.Read(ref everNonFinite));
+                Assert.Contains(lines, l => l != status && l.Contains(status, StringComparison.Ordinal));
+            }
+            finally
+            {
+                machine.Disconnect();
+            }
+        }
+
+        [Fact]
+        public void AProbeResultTooLargeToBeFinite_IsRefused()
+        {
+            string probeLine = "[PRB:1" + new string('0', 400) + ",0.000,0.000:1]";
+            const string Next = "[MSG:Next]";
+            using var grbl = new FakeGrbl();
+            var machine = grbl.ConnectedMachine();
+            try
+            {
+                var lines = RecordLines(machine);
+                int probesFinished = 0;
+                machine.ProbeFinished += (_, _) => Interlocked.Increment(ref probesFinished);
+                grbl.SimulateForeignLine(probeLine);
+                grbl.SimulateForeignLine(Next);
+
+                WebServerFixture.WaitUntil(() => lines.Contains(Next), "the line after the probe result");
+                Assert.Contains(string.Format(Constants.ErrorBadProbeLine, probeLine), lines);
+                Assert.Equal(0, Volatile.Read(ref probesFinished));
+            }
+            finally
+            {
+                machine.Disconnect();
+            }
+        }
+
+        [Fact]
+        public void ASettingTooLargeToBeFinite_IsDropped()
+        {
+            string settingLine = $"${GrblProtocol.SettingMaxRateZ}=1" + new string('0', 400);
+            const string Next = "[MSG:Next]";
+            using var grbl = new FakeGrbl();
+            var machine = grbl.ConnectedMachine();
+            try
+            {
+                var lines = RecordLines(machine);
+                grbl.SimulateForeignLine(settingLine);
+                grbl.SimulateForeignLine(Next);
+
+                WebServerFixture.WaitUntil(() => lines.Contains(Next), "the line after the setting");
+                Assert.Single(lines, l => l == Constants.ErrorGarbledLine);
+                Assert.DoesNotContain(settingLine, lines);
+                Assert.True(machine.TopSpeeds is not { } speeds || double.IsFinite(speeds.Z));
+            }
+            finally
+            {
+                machine.Disconnect();
+            }
+        }
+
+        private static bool IsFinite(Vector3 v) =>
+            double.IsFinite(v.X) && double.IsFinite(v.Y) && double.IsFinite(v.Z);
+
+        /// <summary>
+        /// A run that sees Idle reads the probe input next, before the next report can arrive.
+        /// The report that says Idle must already have set the input it carries.
+        /// </summary>
+        [Fact]
+        public void AReportThatReadsIdle_HasSetItsProbeInputFirst()
+        {
+            using var grbl = new FakeGrbl();
+            var machine = grbl.ConnectedMachine();
+            try
+            {
+                grbl.SimulateMoving();
+                WebServerFixture.WaitUntil(() => machine.Status == GrblProtocol.StatusRun, "Run");
+
+                bool? inputWhenIdle = null;
+                machine.StatusChanged += () =>
+                {
+                    if (machine.Status == GrblProtocol.StatusIdle)
+                    {
+                        inputWhenIdle ??= machine.PinStateProbe;
+                    }
+                };
+
+                // One report carries both: Idle, and the input the stop left triggered.
+                grbl.ProbeInputTriggered = true;
+                grbl.SimulateStopped();
+                WebServerFixture.WaitUntil(() => inputWhenIdle != null, "the report that reads Idle");
+
+                Assert.True(inputWhenIdle, "Idle was published before the probe input of the same report");
+            }
+            finally
+            {
+                machine.Disconnect();
+            }
+        }
+
+        /// <summary>
+        /// A file's or a macro's probe runs with coppercli's probe cycle closed. Its ALARM:4 is
+        /// recorded as outside the cycle, so the operator gets GRBL's sentence, not coppercli's.
+        /// </summary>
+        [Fact]
+        public void AProbeAlarmWithNoProbeCycleOpen_IsNotBlamedOnATriggeredInput()
+        {
+            using var grbl = new FakeGrbl { ProbeInputTriggered = true };
+            var machine = grbl.ConnectedMachine();
+            try
+            {
+                machine.SendLine($"{GrblProtocol.CmdProbeToward} Z-5.000 F100.0");
+                WebServerFixture.WaitUntil(
+                    () => machine.Alarm != null && MachineWait.IsAlarm(machine), "the probe alarm");
+
+                Assert.Equal(new GrblAlarm(GrblAlarm.ProbeInitialState, DuringProbeCycle: false), machine.Alarm);
+                Assert.NotEqual(ControllerConstants.ErrorProbeAlreadyTriggered, MachineWait.GetUnavailableReason(machine));
+            }
+            finally
+            {
+                machine.Disconnect();
+            }
+        }
+
+        /// <summary>
+        /// The mirror of AReportThatReadsIdle_HasSetItsProbeInputFirst: a report with no Pn:
+        /// field clears the input, as a lift off the setter does, before it reads Idle.
+        /// </summary>
+        [Fact]
+        public void AReportThatReadsIdle_HasClearedItsProbeInputFirst()
+        {
+            using var grbl = new FakeGrbl { ProbeInputTriggered = true };
+            var machine = grbl.ConnectedMachine();
+            try
+            {
+                grbl.SimulateMoving();
+                WebServerFixture.WaitUntil(
+                    () => machine.Status == GrblProtocol.StatusRun && machine.PinStateProbe, "Run, with the input triggered");
+
+                bool? inputWhenIdle = null;
+                machine.StatusChanged += () =>
+                {
+                    if (machine.Status == GrblProtocol.StatusIdle)
+                    {
+                        inputWhenIdle ??= machine.PinStateProbe;
+                    }
+                };
+
+                grbl.ProbeInputTriggered = false;
+                grbl.SimulateStopped();
+                WebServerFixture.WaitUntil(() => inputWhenIdle != null, "the report that reads Idle");
+
+                Assert.False(inputWhenIdle, "Idle was published before the input of the same report was cleared");
             }
             finally
             {

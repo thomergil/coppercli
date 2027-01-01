@@ -58,6 +58,20 @@ namespace coppercli.Core.Communication
         Vector3 LastProbePosMachine { get; }
 
         /// <summary>
+        /// True while the last status report listed the probe input as triggered (the P in
+        /// Pn:), after GRBL's invert setting: the reading GRBL tests when a probe cycle starts.
+        /// It predicts that test only while the machine stands where the probe starts; a probe
+        /// queued behind a move is tested after the move.
+        /// </summary>
+        bool PinStateProbe { get; }
+
+        /// <summary>
+        /// The ALARM:N GRBL printed for the alarm the machine is in now. Null when it is not
+        /// alarmed, and after a restart, whose alarm GRBL prints no code for.
+        /// </summary>
+        GrblAlarm Alarm { get; }
+
+        /// <summary>
         /// Takes the machine into Probe mode, which every probe move requires first.
         /// Returns false when it could not - not connected, or already in another mode -
         /// and no probe move may be sent then, because nothing would watch for the trigger.

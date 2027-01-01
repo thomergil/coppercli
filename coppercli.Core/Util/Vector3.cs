@@ -334,6 +334,8 @@ namespace coppercli.Core.Util
             return roll;
         }
 
+        /// <summary>Reads "x,y,z" as GRBL writes a position, each part by <see cref="GrblNumber.Parse"/>.</summary>
+        /// <exception cref="FormatException">Not three parts, or a part GRBL would not write.</exception>
         public static Vector3 Parse(string input)
         {
             string[] components = input.Split(',');
@@ -345,7 +347,7 @@ namespace coppercli.Core.Util
             double[] values = new double[3];
             for (int i = 0; i < 3; i++)
             {
-                values[i] = double.Parse(components[i], Constants.DecimalParseFormat);
+                values[i] = GrblNumber.Parse(components[i]);
             }
 
             return new Vector3(values);

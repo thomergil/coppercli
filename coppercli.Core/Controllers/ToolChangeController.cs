@@ -234,15 +234,13 @@ namespace coppercli.Core.Controllers
             Phase = ToolChangePhase.MovingToToolSetter;
             await MoveToToolSetterAsync(setterPos, ct);
 
-            Phase = ToolChangePhase.MeasuringReference;
-            var refLength = await ProbeToolSetterAsync(ct);
-            if (refLength == null)
+            if (!await WaitForProbeClearAsync(ct))
             {
-                EmitError(new ControllerError(LogToolChangeProbeFailed, null, true));
                 return false;
             }
 
-            _referenceToolLength = refLength.Value;
+            Phase = ToolChangePhase.MeasuringReference;
+            _referenceToolLength = await ProbeToolSetterAsync(ct);
 
             Phase = ToolChangePhase.RaisingZ;
             await RaiseZToClearanceAsync(ct);
@@ -258,16 +256,16 @@ namespace coppercli.Core.Controllers
             Phase = ToolChangePhase.MovingToToolSetter;
             await MoveToToolSetterAsync(setterPos, ct);
 
-            Phase = ToolChangePhase.MeasuringNewTool;
-            var newLength = await ProbeToolSetterAsync(ct);
-            if (newLength == null)
+            if (!await WaitForProbeClearAsync(ct))
             {
-                EmitError(new ControllerError(LogToolChangeProbeFailed, null, true));
                 return false;
             }
 
+            Phase = ToolChangePhase.MeasuringNewTool;
+            double newLength = await ProbeToolSetterAsync(ct);
+
             Phase = ToolChangePhase.ApplyingOffset;
-            double offset = newLength.Value - _referenceToolLength;
+            double offset = newLength - _referenceToolLength;
             // Read G54 itself, not the combined WCO: WorkOffset is G54 + G92 + tool length
             // offset, while the write below is G10 L2 P1, which sets G54 alone. Starting from
             // the combined figure would re-datum Z at every tool change.
@@ -278,7 +276,7 @@ namespace coppercli.Core.Controllers
 
             double currentWcoZ = _machine.G54Offset.Z;
             double newWcoZ = currentWcoZ + offset;
-            ControllerLog.Log(LogToolChangeOffset, _referenceToolLength, newLength.Value, offset);
+            ControllerLog.Log(LogToolChangeOffset, _referenceToolLength, newLength, offset);
             _machine.SendLine(Inv($"{CmdSetWorkOffset} Z{newWcoZ:F3}"));
             await Task.Delay(CommandDelayMs, ct);
 
@@ -315,38 +313,30 @@ namespace coppercli.Core.Controllers
         /// Asks the operator to jog to the PCB surface and set Z0 by hand. Only on the path
         /// for a machine with no tool setter; with one, HandleWithToolSetterAsync measures it.
         /// </summary>
-        private async Task<bool> PromptForZeroZAsync(CancellationToken ct)
-        {
-            Phase = ToolChangePhase.WaitingForZeroZ;
-            var response = await RequestUserInputAsync(
-                ToolChangeZeroZTitle,
-                ToolChangePromptZeroZ,
-                new[] { OptionContinue, OptionAbort },
-                ct);
-
-            if (response == OptionAbort)
-            {
-                return false;
-            }
-
-            await EnsureDoorClosedAsync(ct, operatorJustAgreed: true).ConfigureAwait(false);
-            return true;
-        }
+        private Task<bool> PromptForZeroZAsync(CancellationToken ct) =>
+            AskContinueOrAbortAsync(ToolChangePhase.WaitingForZeroZ, ToolChangeZeroZTitle, ToolChangePromptZeroZ, ct);
 
         /// <summary>Returns false when the operator aborted.</summary>
-        private async Task<bool> PromptForToolChangeAsync(string promptFormat, CancellationToken ct)
+        private Task<bool> PromptForToolChangeAsync(string promptFormat, CancellationToken ct)
         {
-            Phase = ToolChangePhase.WaitingForToolChange;
             int toolNumber = _currentToolChange?.ToolNumber ?? 0;
             string? toolName = _currentToolChange?.ToolName;
             string prompt = string.IsNullOrWhiteSpace(toolName) || promptFormat != ToolChangePrompt
                 ? string.Format(promptFormat, toolNumber)
                 : string.Format(ToolChangePromptNamed, toolNumber, toolName);
-            var response = await RequestUserInputAsync(
-                ToolChangePromptTitle,
-                prompt,
-                new[] { OptionContinue, OptionAbort },
-                ct);
+            return AskContinueOrAbortAsync(ToolChangePhase.WaitingForToolChange, ToolChangePromptTitle, prompt, ct);
+        }
+
+        /// <summary>
+        /// Puts a question to the operator in <paramref name="phase"/>, and on Continue
+        /// releases the door hold, if they opened the door to do what it asked.
+        /// </summary>
+        /// <returns>False when the operator aborted.</returns>
+        private async Task<bool> AskContinueOrAbortAsync(
+            ToolChangePhase phase, string title, string prompt, CancellationToken ct)
+        {
+            Phase = phase;
+            var response = await RequestUserInputAsync(title, prompt, new[] { OptionContinue, OptionAbort }, ct);
 
             if (response == OptionAbort)
             {
@@ -377,7 +367,33 @@ namespace coppercli.Core.Controllers
         private Task LiftOffSetterAsync(double machineZ, CancellationToken ct) =>
             MoveAndConfirmAsync(new MoveTarget(Z: machineZ, InMachineCoordinates: true), ZHeightWaitTimeoutMs, ct);
 
-        private async Task<double?> ProbeToolSetterAsync(CancellationToken ct)
+        /// <summary>
+        /// Asks the operator to clear a probe input that is already triggered, until it reads
+        /// clear. The tool stands at the setter, so this reading is the one GRBL would test,
+        /// and a probe started from it would alarm.
+        /// </summary>
+        /// <returns>False when the operator aborted.</returns>
+        private async Task<bool> WaitForProbeClearAsync(CancellationToken ct)
+        {
+            while (_machine.PinStateProbe)
+            {
+                if (!await AskContinueOrAbortAsync(
+                    ToolChangePhase.WaitingForProbeClear, ToolChangeProbeTriggeredTitle, ToolChangePromptProbeTriggered, ct))
+                {
+                    return false;
+                }
+
+                await MachineWait.WaitForProbeReadingToCatchUpAsync(_machine, ct).ConfigureAwait(false);
+            }
+
+            return true;
+        }
+
+        /// <summary>Measures the tool's length on the setter, as the machine Z it touched at.</summary>
+        /// <exception cref="InvalidOperationException">
+        /// Either probe found no contact, or the setter still reads as pressed after the lift.
+        /// </exception>
+        private async Task<double> ProbeToolSetterAsync(CancellationToken ct)
         {
             var config = _getToolSetterConfig();
             double probeDepth = config?.ProbeDepth ?? ToolSetterProbeDepth;
@@ -390,16 +406,21 @@ namespace coppercli.Core.Controllers
             var (seekSuccess, seekZ) = await ExecuteProbeAsync(-probeDepth, fastFeed, ct);
             if (!seekSuccess)
             {
-                return null;
+                throw new InvalidOperationException(ErrorToolSetterNoContact);
             }
 
             await LiftOffSetterAsync(seekZ + retract, ct);
 
-            double slowTarget = seekZ - 1.0;
+            // The tool has stopped at the lift height, so this reading is the one the slow probe
+            // would start from. Here a setter that has not released is a likelier cause than the
+            // magnet and the clip touching.
+            MachineWait.RequireProbeClear(_machine, string.Format(ErrorToolSetterStillPressed, retract));
+
+            double slowTarget = seekZ - ToolSetterSlowProbeOvertravel;
             var (probeSuccess, probeZ) = await ExecuteProbeToMachineZAsync(slowTarget, slowFeed, ct);
             if (!probeSuccess)
             {
-                return null;
+                throw new InvalidOperationException(ErrorToolSetterNoContact);
             }
 
             await LiftOffSetterAsync(probeZ + retract, ct);
@@ -453,6 +474,7 @@ namespace coppercli.Core.Controllers
                 ToolChangePhase.MovingToWorkArea => MessageToolChangeMovingToWork,
                 ToolChangePhase.WaitingForToolChange => MessageToolChangeWaitingForToolChange,
                 ToolChangePhase.WaitingForZeroZ => MessageToolChangeWaitingForZeroZ,
+                ToolChangePhase.WaitingForProbeClear => MessageToolChangeWaitingForProbeClear,
                 ToolChangePhase.MeasuringNewTool => MessageToolChangeMeasuringNew,
                 ToolChangePhase.ProbingPCBSurface => MessageToolChangeProbingPCB,
                 ToolChangePhase.ApplyingOffset => MessageToolChangeApplyingOffset,

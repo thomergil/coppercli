@@ -1,5 +1,52 @@
 # Release Notes
 
+## v0.6.2
+
+**Probing and tool changes**
+
+- A probe no longer starts while the probe input already reads as triggered, for example
+  with the magnet touching the probe or the clip. GRBL would answer it with an alarm, which
+  also loses the homed position. The single Z probe and the start of a height map refuse with
+  "Probe input is already triggered. Check the magnet and the clip." At a tool change,
+  coppercli asks you to check the magnet and the clip and press Continue, then measures the
+  tool once the input reads clear; before, the tool change failed and the job stopped. If a
+  later height-map point starts from a triggered input, GRBL stops it, and that is reported in
+  the same words.
+- The single Z probe waits for the machine to stop before it reads the probe input. A probe
+  sent right after a move, as a macro does, is checked where that move ends, not where it
+  started.
+- A tool-setter probe that finds no contact now reports a failure and lifts the tool. Before,
+  it was reported as if you had aborted, and the tool stayed down. A tool setter that still
+  reads as pressed after the lift is reported with how far the tool lifted.
+- When an alarm stops a probe, or a move coppercli waits on, you see what GRBL's alarm
+  means, such as a hard limit, instead of "Machine not accepting moves. Check door, alarm and
+  sleep."
+- In the terminal, a tool change that fails says why and waits for Enter, and an error that
+  ends a mill also waits for Enter. Before, the screen returned to the menu and cleared the
+  message. The jog screen and macros show why a single Z probe failed, instead of always
+  "max depth reached without contact".
+
+**Everywhere**
+
+- coppercli reads `machine-profiles.yaml` only from the folder that holds the executable,
+  not from the folder it is started in. A downloaded project could hold one that sets a
+  different tool-setter position.
+- A line from the machine that GRBL would not send, such as line noise, is ignored and
+  reported, instead of being shown or acted on. A garbled number or probe result no longer
+  disconnects the machine.
+- The machine-profile reader (YamlDotNet) is updated to 18.1.2 for a security fix.
+- A line from the machine longer than GRBL ever sends is ignored and reported in the same
+  way. Before, one very long line could hold up the connection, and while it did, Stop did
+  nothing.
+- A position, probe result or setting from the machine that is not a finite number, such as
+  "NaN", is refused. Before, it was taken as read, and a probe result could put an infinite
+  height into the height map.
+- `serial_traffic.log`, written when traffic logging is on, goes to the same folder as
+  `coppercli.log`, not to the folder coppercli was started in.
+- The terminal exits on the server's "another client is taking over" message only when it is
+  connected over the network, and stops the machine first. Before, a device on a serial port
+  that sent that line ended the session with the machine still running.
+
 ## v0.6.1
 
 **Everywhere**

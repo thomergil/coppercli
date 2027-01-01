@@ -40,5 +40,29 @@ namespace coppercli.Tests
             Assert.False(string.IsNullOrWhiteSpace(
                 GrblCodeTranslator.GetErrorMessage(9999, alarm: false)));
         }
+
+        /// <summary>
+        /// Expansion runs on the thread that reads the machine. A number no code can be, or a
+        /// digit from another script, must come back as it was rather than throw there, which
+        /// would drop the connection.
+        /// </summary>
+        [Theory]
+        [InlineData("ALARM:99999999999")]
+        [InlineData("error:99999999999")]
+        public void ACodeTooLargeToBeOne_IsLeftAsItCame(string line)
+        {
+            Assert.Equal(line, GrblCodeTranslator.ExpandError(line));
+        }
+
+        /// <summary>Only ASCII digits make a code, so a digit from another script ends it.</summary>
+        [Fact]
+        public void AnotherScriptsDigit_IsNotPartOfTheCode()
+        {
+            const string OtherDigit = "\u0663";
+
+            Assert.Equal(
+                GrblCodeTranslator.GetErrorMessage(1, alarm: false) + OtherDigit,
+                GrblCodeTranslator.ExpandError("error:1" + OtherDigit));
+        }
     }
 }

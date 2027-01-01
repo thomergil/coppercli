@@ -8,6 +8,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.IO;
 using System.IO.Ports;
 using System.Net.Sockets;
@@ -108,6 +109,7 @@ namespace coppercli.Core.Communication
                 : null;
         public int SpindleOverride { get; private set; } = Constants.OverrideDefaultPercent;
 
+        /// <inheritdoc/>
         public bool PinStateProbe { get; private set; } = false;
         public bool PinStateLimitX { get; private set; } = false;
         public bool PinStateLimitY { get; private set; } = false;
@@ -241,6 +243,12 @@ namespace coppercli.Core.Communication
         /// <inheritdoc cref="StatusReading"/>
         private StatusReading _state = new(StatusDisconnected, string.Empty);
 
+        /// <summary>Written by the receive thread and read by the runs.</summary>
+        private GrblAlarm _alarm;
+
+        /// <inheritdoc/>
+        public GrblAlarm Alarm => Volatile.Read(ref _alarm);
+
         private long _lastStateClearAttemptMs;
         private const int StateClearIntervalMs = 500;
 
@@ -271,6 +279,13 @@ namespace coppercli.Core.Communication
             if (current.Word == state && current.SubState == subState)
             {
                 return;
+            }
+
+            // Cleared before the new state is published, so no reader sees a machine out of
+            // alarm that still names one.
+            if (current.Word == StatusAlarm && state != StatusAlarm)
+            {
+                Volatile.Write(ref _alarm, null);
             }
 
             Volatile.Write(ref _state, new StatusReading(state, subState));
@@ -502,7 +517,7 @@ namespace coppercli.Core.Communication
         {
             try
             {
-                StreamReader reader = new StreamReader(Connection);
+                var reader = new BoundedLineReader(new StreamReader(Connection), Constants.MaxReceivedLineLength);
                 StreamWriter writer = new StreamWriter(Connection);
 
                 int StatusPollInterval = _settings.StatusPollInterval;
@@ -639,6 +654,17 @@ namespace coppercli.Core.Communication
                         break;
                     }
 
+                    // A noisy line is dropped, not cleaned: removing the noise could leave an ok
+                    // GRBL never sent, and the sender would then overfill GRBL's buffer.
+                    if (!CouldBeFromGrbl(line))
+                    {
+                        Controllers.ControllerLog.Log("Dropped a line GRBL would not send ({0} characters kept): {1}",
+                            line.Length,
+                            string.Concat(line.Select(c => IsPrintableAscii(c) ? c.ToString() : $"\\u{(int)c:X4}")));
+                        RaiseEvent(NonFatalException, Constants.ErrorGarbledLine);
+                        continue;
+                    }
+
                     RecordLog("< " + line);
 
                     if (line == ResponseOk)
@@ -659,7 +685,7 @@ namespace coppercli.Core.Communication
                                 RaiseEvent(ReportError, $"{line}: {refused.Text}");
 
                                 var rejection = new GrblRejection(
-                                    ParseErrorCode(line),
+                                    ParseCode(line, ResponseErrorPrefix),
                                     refused.Text,
                                     GrblCodeTranslator.ExpandError(line));
 
@@ -690,6 +716,12 @@ namespace coppercli.Core.Communication
                             {
                                 IsHomed = false;
                             }
+                            else if (line == ResponseUnlocked)
+                            {
+                                // An $X sent before any report read Alarm ends the alarm without
+                                // the status ever leaving it.
+                                Volatile.Write(ref _alarm, null);
+                            }
 
                             RaiseEvent(UpdateStatus, line);
                             RaiseEvent(LineReceived, line);
@@ -700,6 +732,12 @@ namespace coppercli.Core.Communication
                             // only that the machine stopped moving. Without this line the log
                             // does not record which alarm fired.
                             Controllers.ControllerLog.Log("GRBL alarm: {0}", line);
+                            // Read before Mode is reset below. GRBL 0.9 names its alarms
+                            // instead of numbering them, which leaves no code to keep.
+                            int alarmCode = ParseCode(line, ResponseAlarmCodePrefix);
+                            Volatile.Write(ref _alarm, alarmCode == NoCode
+                                ? null
+                                : new GrblAlarm(alarmCode, Mode == OperatingMode.Probe));
                             RaiseEvent(ReportError, line);
                             Mode = OperatingMode.Manual;
                             IsHomed = false;
@@ -727,6 +765,10 @@ namespace coppercli.Core.Communication
                             // brown-out) may have lost the position homing set.
                             bool coppercliReset = LinesHeld;
                             Abandon(Sent);
+
+                            // GRBL can come back still alarmed, but the alarm that was named is
+                            // over: a restart prints no code for the one it is in now.
+                            Volatile.Write(ref _alarm, null);
                             Volatile.Write(ref _linesHeldUntilMs, 0);
                             if (!coppercliReset)
                             {
@@ -738,9 +780,18 @@ namespace coppercli.Core.Communication
                         }
                         else if (SettingEx.Match(line) is { Success: true } setting)
                         {
-                            _grblSettings[int.Parse(setting.Groups[1].Value, Constants.DecimalParseFormat)] =
-                                double.Parse(setting.Groups[2].Value, Constants.DecimalParseFormat);
-                            RaiseEvent(LineReceived, line);
+                            // The pattern admits only digits, but enough of them overflow a
+                            // double to infinity, which no setting can be.
+                            if (GrblNumber.TryParse(setting.Groups[2].Value, out double value))
+                            {
+                                _grblSettings[int.Parse(setting.Groups[1].Value, CultureInfo.InvariantCulture)] = value;
+                                RaiseEvent(LineReceived, line);
+                            }
+                            else
+                            {
+                                Controllers.ControllerLog.Log("Dropped a setting with no finite value: {0}", line);
+                                RaiseEvent(NonFatalException, Constants.ErrorGarbledLine);
+                            }
                         }
                         else if (line.Length > 0)
                         {
@@ -834,11 +885,12 @@ namespace coppercli.Core.Communication
             {
                 try
                 {
-                    Log = new StreamWriter(Constants.SerialTrafficLogFile);
+                    Log = new StreamWriter(Constants.SerialTrafficLogPath);
                 }
                 catch (Exception e)
                 {
-                    NonFatalException?.Invoke("could not open logfile: " + e.Message);
+                    Controllers.ControllerLog.Log("Could not open {0}: {1}", Constants.SerialTrafficLogPath, e.Message);
+                    NonFatalException?.Invoke(string.Format(Constants.ErrorTrafficLogNotOpened, Constants.SerialTrafficLogPath));
                 }
             }
 
@@ -957,6 +1009,9 @@ namespace coppercli.Core.Communication
             }
 
             IsHomed = false;
+
+            // GRBL's alarm is not this connection's to report once it is closed.
+            Volatile.Write(ref _alarm, null);
 
             MachinePosition = new Vector3();
             WorkOffset = new Vector3();
@@ -1323,7 +1378,7 @@ namespace coppercli.Core.Communication
             }
 
             // Compared and set in one step, so two taps of Probe Z cannot both find Manual
-            // and both send a G38.2.
+            // and both send a probe move.
             if (Interlocked.CompareExchange(
                     ref _mode, (int)OperatingMode.Probe, (int)OperatingMode.Manual)
                 != (int)OperatingMode.Manual)
@@ -1417,7 +1472,7 @@ namespace coppercli.Core.Communication
             {
                 try
                 {
-                    CurrentTLO = double.Parse(line.Substring(5, line.Length - 6), Constants.DecimalParseFormat);
+                    CurrentTLO = GrblNumber.Parse(line.Substring(5, line.Length - 6));
                     RaiseEvent(PositionUpdateReceived);
                 }
                 catch
@@ -1439,7 +1494,7 @@ namespace coppercli.Core.Communication
                         continue;
                     }
 
-                    double code = double.Parse(m.Groups[2].Value, Constants.DecimalParseFormat);
+                    double code = GrblNumber.Parse(m.Groups[2].Value);
 
                     if (code == PlaneXY)
                     {
@@ -1483,7 +1538,7 @@ namespace coppercli.Core.Communication
                         {
                             if (mc[i + 1].Groups[1].Value == "Z")
                             {
-                                CurrentTLO = double.Parse(mc[i + 1].Groups[2].Value, Constants.DecimalParseFormat);
+                                CurrentTLO = GrblNumber.Parse(mc[i + 1].Groups[2].Value);
                                 RaiseEvent(PositionUpdateReceived);
                             }
                             i += 1;
@@ -1507,18 +1562,17 @@ namespace coppercli.Core.Communication
                 return;
             }
 
-            Interlocked.Increment(ref _statusReportCount);
-
             bool posUpdate = false;
             bool overrideUpdate = false;
             bool pinStateUpdate = false;
             bool resetPins = true;
+            Match stateField = null;
 
             foreach (Match m in statusMatch)
             {
                 if (m.Index == 1)
                 {
-                    SetStatus(m.Groups[1].Value, m.Groups[2].Value);
+                    stateField = m;
                     continue;
                 }
 
@@ -1561,28 +1615,28 @@ namespace coppercli.Core.Communication
 
                     string states = m.Groups[2].Value;
 
-                    bool stateX = states.Contains("X");
+                    bool stateX = states.Contains(PinLimitX);
                     if (stateX != PinStateLimitX)
                     {
                         pinStateUpdate = true;
                     }
                     PinStateLimitX = stateX;
 
-                    bool stateY = states.Contains("Y");
+                    bool stateY = states.Contains(PinLimitY);
                     if (stateY != PinStateLimitY)
                     {
                         pinStateUpdate = true;
                     }
                     PinStateLimitY = stateY;
 
-                    bool stateZ = states.Contains("Z");
+                    bool stateZ = states.Contains(PinLimitZ);
                     if (stateZ != PinStateLimitZ)
                     {
                         pinStateUpdate = true;
                     }
                     PinStateLimitZ = stateZ;
 
-                    bool stateP = states.Contains("P");
+                    bool stateP = states.Contains(PinProbe);
                     if (stateP != PinStateProbe)
                     {
                         pinStateUpdate = true;
@@ -1593,7 +1647,7 @@ namespace coppercli.Core.Communication
                 {
                     try
                     {
-                        FeedRateRealtime = double.Parse(m.Groups[2].Value, Constants.DecimalParseFormat);
+                        FeedRateRealtime = GrblNumber.Parse(m.Groups[2].Value);
                         posUpdate = true;
                     }
                     catch { NonFatalException?.Invoke(string.Format("Received Bad Status: '{0}'", line)); }
@@ -1603,14 +1657,23 @@ namespace coppercli.Core.Communication
                     try
                     {
                         string[] parts = m.Groups[2].Value.Split(',');
-                        FeedRateRealtime = double.Parse(parts[0], Constants.DecimalParseFormat);
-                        SpindleSpeedRealtime = double.Parse(parts[1], Constants.DecimalParseFormat);
+                        FeedRateRealtime = GrblNumber.Parse(parts[0]);
+                        SpindleSpeedRealtime = GrblNumber.Parse(parts[1]);
                         posUpdate = true;
                     }
                     catch { NonFatalException?.Invoke(string.Format("Received Bad Status: '{0}'", line)); }
                 }
             }
 
+            if (resetPins)
+            {
+                pinStateUpdate = PinStateLimitX | PinStateLimitY | PinStateLimitZ | PinStateProbe;
+
+                PinStateLimitX = false;
+                PinStateLimitY = false;
+                PinStateLimitZ = false;
+                PinStateProbe = false;
+            }
 
             Vector3 NewMachinePosition = MachinePosition;
 
@@ -1639,6 +1702,15 @@ namespace coppercli.Core.Communication
                 }
             }
 
+            // The state word and the count go last: a run that sees Idle at its target, or a
+            // new report counted, then reads this report's pins and position, not the last one's.
+            if (stateField != null)
+            {
+                SetStatus(stateField.Groups[1].Value, stateField.Groups[2].Value);
+            }
+
+            Interlocked.Increment(ref _statusReportCount);
+
             if (posUpdate && Connected)
             {
                 PositionUpdateReceived?.Invoke();
@@ -1647,16 +1719,6 @@ namespace coppercli.Core.Communication
             if (overrideUpdate && Connected)
             {
                 OverrideChanged?.Invoke();
-            }
-
-            if (resetPins)
-            {
-                pinStateUpdate = PinStateLimitX | PinStateLimitY | PinStateLimitZ | PinStateProbe;
-
-                PinStateLimitX = false;
-                PinStateLimitY = false;
-                PinStateLimitZ = false;
-                PinStateProbe = false;
             }
 
             if (pinStateUpdate && Connected)
@@ -1702,11 +1764,23 @@ namespace coppercli.Core.Communication
 
             if (!probeMatch.Success || !(pos.Success & success.Success))
             {
-                NonFatalException?.Invoke($"Received Bad Probe: '{line}'");
+                NonFatalException?.Invoke(string.Format(Constants.ErrorBadProbeLine, line));
                 return;
             }
 
-            Vector3 ProbePos = Vector3.Parse(TrimToThreeAxes(pos.Value));
+            Vector3 ProbePos;
+            try
+            {
+                ProbePos = Vector3.Parse(TrimToThreeAxes(pos.Value));
+            }
+            catch (Exception)
+            {
+                // Rethrowing would end the thread that reads the machine. The probe's wait times
+                // out instead and reports the timeout.
+                NonFatalException?.Invoke(string.Format(Constants.ErrorBadProbeLine, line));
+                return;
+            }
+
             LastProbePosMachine = ProbePos;
 
             ProbePos -= WorkOffset;
@@ -1742,17 +1816,37 @@ namespace coppercli.Core.Communication
             }
         }
 
-        /// <summary>Reads N out of "error:N", or -1 if the reply is not shaped that way.</summary>
-        private static int ParseErrorCode(string line)
+        /// <summary>
+        /// GRBL sends only printable ASCII, so a line holding anything else is line noise or comes
+        /// from a device that is not GRBL. Checked here, once, it keeps terminal escapes off every
+        /// screen and other scripts' digits out of every number parsed below.
+        /// </summary>
+        /// <summary>
+        /// GRBL sends only printable ASCII, and no line longer than
+        /// <see cref="Constants.MaxReceivedLineLength"/>.
+        /// </summary>
+        private static bool CouldBeFromGrbl(string line) =>
+            line.Length <= Constants.MaxReceivedLineLength && line.All(IsPrintableAscii);
+
+        private static bool IsPrintableAscii(char c) => c >= FirstPrintableAscii && c <= LastPrintableAscii;
+
+        private const char FirstPrintableAscii = ' ';
+        private const char LastPrintableAscii = '~';
+
+        /// <summary>What <see cref="ParseCode"/> returns for a line with no number.</summary>
+        private const int NoCode = -1;
+
+        /// <summary>The number in "error:N" or "ALARM:N", or <see cref="NoCode"/>.</summary>
+        private static int ParseCode(string line, string prefix)
         {
-            if (!line.StartsWith(ResponseErrorPrefix))
+            if (!line.StartsWith(prefix))
             {
-                return -1;
+                return NoCode;
             }
 
-            return int.TryParse(line.Substring(ResponseErrorPrefix.Length).Trim(), out int code)
+            return int.TryParse(line.Substring(prefix.Length).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int code)
                 ? code
-                : -1;
+                : NoCode;
         }
 
         private void ReportError(string error)

@@ -150,6 +150,22 @@ namespace coppercli.Core.Controllers
         public const string ErrorProbeHeightUnexpected =
             "Probe height {0:F3}mm is {1:F3}mm off the points around it. Check for debris.";
         public const string ErrorProbeTimeout = "Probe timed out";
+
+        /// <summary>
+        /// GRBL starts a probe only with the input clear, and answers one started from a
+        /// triggered input with ALARM:4, which also loses the homed position.
+        /// </summary>
+        private const string ProbeAlreadyTriggered =
+            "Probe input is already triggered. Check the magnet and the clip";
+        public const string ErrorProbeAlreadyTriggered = ProbeAlreadyTriggered + ".";
+        public const string ErrorToolSetterNoContact =
+            "The tool did not touch the tool setter. Check the setter position and probe depth.";
+        public const string ErrorToolSetterStillPressed =
+            "The probe input is still triggered {0:F1} mm above the tool setter. Check that the setter has released and that the magnet and the clip are not touching.";
+
+        /// <summary>The tool-change controller was still held by another run when the M6 came.</summary>
+        public const string ErrorToolChangeRefused =
+            "The tool change could not start because another run is using the machine. The mill has stopped.";
         public const string ErrorToolSetterNotConfigured = "Tool setter position not configured";
         public const string ErrorTraceHeightUnsafe = "Trace height must be positive (current: {0:F3}mm)";
 
@@ -224,7 +240,6 @@ namespace coppercli.Core.Controllers
         public const string LogToolChangeStart = "Tool change started: T{0}";
         public const string LogToolChangeComplete = "Tool change complete";
         public const string LogToolChangeAborted = "Tool change aborted by user";
-        public const string LogToolChangeProbeFailed = "Tool change probe failed";
         public const string LogToolChangePhase = "Tool change phase: {0}";
         public const string LogToolChangeOffset = "Tool offset: ref={0:F3}, new={1:F3}, offset={2:F3}";
 
@@ -234,6 +249,7 @@ namespace coppercli.Core.Controllers
         public const string MessageToolChangeMovingToWork = "Moving to work area...";
         public const string MessageToolChangeWaitingForToolChange = "Change tool and press Continue";
         public const string MessageToolChangeWaitingForZeroZ = "Set Z0 and press Continue";
+        public const string MessageToolChangeWaitingForProbeClear = ToolChangePromptProbeTriggered;
         public const string MessageToolChangeMeasuringNew = "Measuring new tool...";
         public const string MessageToolChangeProbingPCB = "Probing PCB surface...";
         public const string MessageToolChangeApplyingOffset = "Applying Z offset...";
@@ -247,6 +263,8 @@ namespace coppercli.Core.Controllers
         public const string ToolChangePromptNamed = "Change to tool T{0} ({1}) and press Continue";
         public const string ToolChangePromptZeroZ = "Jog to PCB surface, set Z0, then press Continue";
         public const string ToolChangeZeroZTitle = "Set Z Zero";
+        public const string ToolChangeProbeTriggeredTitle = "Probe Triggered";
+        public const string ToolChangePromptProbeTriggered = ProbeAlreadyTriggered + ", then press Continue";
 
         /// <summary>Title for the M0/M1 pause dialog. It reuses the tool-change dialog
         /// (see MillingController.HandleOperatorPauseAsync), so it needs a title of its own
@@ -276,13 +294,19 @@ namespace coppercli.Core.Controllers
         public const int DoorResumeTimeoutMs = 5000;
 
         /// <summary>
-        /// How many status reports GRBL's reading of the door switch may lag behind the
-        /// operator's answer: the substate arrives on the status poll, so the report received
-        /// when they answer predates them closing the door. Counted rather than timed,
-        /// because the poll interval is a setting. This is not a wait for the door itself -
-        /// see <see cref="MachineWait.ReleaseDoorHoldAsync"/>.
+        /// How many status reports GRBL's reading of the door switch or the probe input may lag
+        /// the operator's answer, because the reading arrives on the status poll. Counted rather
+        /// than timed because the poll interval is a setting; the door hold itself is waited
+        /// for in <see cref="MachineWait.ReleaseDoorHoldAsync"/>.
         /// </summary>
-        public const int DoorReadingCatchUpReports = 3;
+        public const int SwitchReadingCatchUpReports = 3;
+
+        /// <summary>
+        /// The longest wait for <see cref="SwitchReadingCatchUpReports"/> reports of the probe
+        /// input, for a GRBL that sends no reports. A poll interval longer than this divided by
+        /// SwitchReadingCatchUpReports ends the wait early, and the operator is asked again.
+        /// </summary>
+        public const int ProbeReadingCatchUpTimeoutMs = 2000;
 
         /// <summary>
         /// How far a probed height may sit from its measured neighbors before the run

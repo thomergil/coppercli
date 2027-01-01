@@ -318,6 +318,14 @@ class Program
         }
     }
 
+    /// <summary>
+    /// True for the proxy's notice that the web UI has taken the machine from this terminal.
+    /// Only a coppercli server's proxy sends it, and only over the network, so the same line
+    /// from a device on a serial port is not one.
+    /// </summary>
+    internal static bool IsTakeoverNotice(string line, bool networkConnection) =>
+        networkConnection && line.StartsWith(ProxyForceDisconnectPrefix, StringComparison.Ordinal);
+
     private static void SetupEventHandlers()
     {
         var machine = AppState.Machine;
@@ -346,13 +354,15 @@ class Program
         };
         // ProbeFinished has no handler here; `ProbeController` consumes it.
 
-        // The web UI can take the port from under a running terminal session.
+        // The machine is stopped before the exit, in case the line came from a network-attached
+        // controller rather than the proxy, which stops the machine itself when it drops a client.
         machine.LineReceived += line =>
         {
-            if (line.StartsWith(ProxyForceDisconnectPrefix))
+            if (IsTakeoverNotice(line, AppState.IsNetworkConnection))
             {
                 Logger.Log("Force-disconnected by another client, exiting");
                 AnsiConsole.MarkupLine($"[{ColorWarning}]Disconnected by another client.[/]");
+                machine.Disconnect();
                 Environment.Exit(0);
             }
         };

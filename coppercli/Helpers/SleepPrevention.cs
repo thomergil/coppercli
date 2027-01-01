@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using coppercli.Core.Settings;
 using static coppercli.CliConstants;
 
 namespace coppercli.Helpers
@@ -285,7 +284,7 @@ namespace coppercli.Helpers
         /// </summary>
         public static bool IsNetworkMode()
         {
-            return AppState.Settings.ConnectionType == ConnectionType.Ethernet;
+            return AppState.IsNetworkConnection;
         }
 
         public static bool ShouldWarn()

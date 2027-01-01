@@ -155,9 +155,8 @@ namespace coppercli.Core.Controllers
                     // An XY rapid with the probe still down would drag it across the board.
                     // Report a door hold or alarm when either prevented the retract.
                     throw new InvalidOperationException(
-                        MachineWait.NeedsAttention(_machine)
-                            ? ControllerConstants.ErrorMachineNotResponding
-                            : ControllerConstants.ErrorSafetyRetractFailed);
+                        MachineWait.GetUnavailableReason(_machine)
+                            ?? ControllerConstants.ErrorSafetyRetractFailed);
                 }
 
                 SortPointsByDistance();
@@ -173,6 +172,12 @@ namespace coppercli.Core.Controllers
 
                 Phase = ProbePhase.Descending;
                 await LiftToSafeHeightAsync(ct);
+
+                // Only the first point's input can be checked: each later probe is queued behind
+                // its retract and rapid, so GRBL tests the input after moves whose status has not
+                // arrived. A later probe from a triggered input gets ALARM:4, which
+                // MachineWait.GetUnavailableReason reports in the same words.
+                MachineWait.RequireProbeClear(_machine);
 
                 TransitionTo(ControllerState.Running);
 
@@ -458,7 +463,7 @@ namespace coppercli.Core.Controllers
         /// Retract from the point just probed, and pause the run if the measured height
         /// disagrees with the neighboring nodes; the height is compared rather than the probe
         /// timing, because the retract and the rapid before it are queued without waiting and
-        /// G38.2 drains that buffer before it moves, so the reply time covers all three.
+        /// the probe move drains that buffer before it moves, so the reply time covers all three.
         ///
         /// An accepted reading keeps the short buffered retract that makes the traverse fast; a
         /// rejected one goes to the safe height, because the operator is about to reach in.
@@ -513,7 +518,7 @@ namespace coppercli.Core.Controllers
 
         /// <summary>
         /// A door park leaves the tool where GRBL restored it, at probe depth with the probe
-        /// still touching. The loop's next moves are an XY rapid and another G38.2, so without
+        /// still touching. The loop's next moves are an XY rapid and another probe, so without
         /// this the probe is dragged across the board and the cycle starts from a triggered
         /// switch, which makes GRBL raise an alarm.
         /// </summary>
@@ -587,13 +592,44 @@ namespace coppercli.Core.Controllers
             // anything to stop.
             bool moveIsOut = false;
 
-            // Opened before the try, so the ProbeStop in its finally cannot close a cycle
-            // this call did not open.
+            ct.ThrowIfCancellationRequested();
+
+            // A machine that will not act cannot settle either, so the probe is refused at once.
+            if (MachineWait.GetUnavailableReason(_machine) is { } unavailable)
+            {
+                throw new InvalidOperationException(unavailable);
+            }
+
+            // Opened before the settle wait, so the screens' busy checks see the probe from
+            // here on and accept no jog or job start while it waits. Opened before the try, so
+            // the ProbeStop in its finally cannot close a cycle this call did not open.
             MachineWait.OpenProbeCycle(_machine);
 
             _machine.ProbeFinished += OnProbeFinished;
             try
             {
+                // The probe goes down from where the tool stands, so the input is read once the
+                // tool has stopped; GRBL reads Idle until it starts a move it was just sent, such
+                // as a macro's lift. A move still running is waited out, as GRBL would have
+                // queued the probe behind it.
+                if (!await MachineWait.WaitForSteadyIdleAsync(
+                    _machine, Constants.IdleSettleMs, Constants.SettleTimeoutMs, ct,
+                    stopWhenUnavailable: true).ConfigureAwait(false))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    throw new InvalidOperationException(
+                        MachineWait.GetUnavailableReason(_machine) ?? ErrorMachineNotSettled);
+                }
+
+                // A reset or an alarm during the wait closed the cycle; probing now would
+                // descend after the operator reset the machine.
+                if (!MachineWait.IsProbeCycleOpen(_machine))
+                {
+                    throw new InvalidOperationException(ErrorProbeCycleNotOpen);
+                }
+
+                MachineWait.RequireProbeClear(_machine);
+
                 // Relative, so the probe descends from wherever the tool is now.
                 _machine.SendLine(CmdRelative);
                 _machine.SendLine(Inv($"{CmdProbeToward} Z-{Options.MaxDepth:F3} F{Options.ProbeFeed:F1}"));
@@ -608,11 +644,12 @@ namespace coppercli.Core.Controllers
 
                 return (success, position.Z);
             }
-            catch when (moveIsOut)
+            catch when (moveIsOut || !MachineWait.IsIdle(_machine))
             {
-                // GRBL still holds the probe move and will run it when the hold releases,
-                // so closing the cycle below is not enough. Machine coordinates, because a
-                // single probe starts from an arbitrary jog under whatever origin is set.
+                // GRBL still holds the probe move, or the move the probe was waiting on, and
+                // will run it when the hold releases, so closing the cycle below is not enough.
+                // Machine coordinates, because a single probe starts from an arbitrary jog
+                // under whatever origin is set.
                 await StopAndLiftAsync(Constants.SafeClearanceZ, Constants.CancelRetractTimeoutMs)
                     .ConfigureAwait(false);
                 throw;

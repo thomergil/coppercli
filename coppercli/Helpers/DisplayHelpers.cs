@@ -462,7 +462,7 @@ namespace coppercli.Helpers
         /// </summary>
         public static void ShowOverlayAndWait(string message, string? subtext = null, string? messageColor = null)
         {
-            DrawCenteredOverlay(message, subtext ?? "Press Enter", messageColor ?? AnsiError);
+            DrawCenteredOverlay(message, subtext ?? PromptEnter, messageColor ?? AnsiError);
 
             while (true)
             {

@@ -974,18 +974,24 @@ function handleToolChangeInput(data) {
     renderUserInputPrompt(data);
 }
 
+// Set when the tool change under way has shown its own error. The general failure message
+// would be drawn over that error, in the same place, so it is shown only when none came.
+let toolChangeErrorShown = false;
+
 function handleToolChangeComplete(data) {
     console.log('Tool change complete:', data);
     // The prompt (if any) has been answered - let status polling drive the
     // overlay again.
     hideToolChangeOverlay();
 
-    if (!data.success && !data.aborted) {
+    if (!data.success && !data.aborted && !toolChangeErrorShown) {
         showError(TEXT_TOOL_CHANGE_FAILED);
     }
+    toolChangeErrorShown = false;
 }
 
 function handleToolChangeError(data) {
     console.error('Tool change error:', data.message);
     showError(data.message);
+    toolChangeErrorShown = true;
 }

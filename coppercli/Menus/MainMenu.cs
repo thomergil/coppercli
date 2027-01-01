@@ -24,7 +24,7 @@ namespace coppercli.Menus
         }
 
         private static string? GetServerDisabledReason() =>
-            AppState.Machine.Connected && AppState.Settings.ConnectionType == ConnectionType.Ethernet
+            AppState.Machine.Connected && AppState.IsNetworkConnection
                 ? DisabledDisconnect
                 : null;
 

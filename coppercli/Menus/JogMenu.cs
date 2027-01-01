@@ -612,8 +612,10 @@ namespace coppercli.Menus
                     return;
                 }
 
+                // Show the run's own message, not ErrorProbeNoContact: a refusal, an alarm or a
+                // timeout is not a probe that reached full depth.
                 Logger.Log("JogMenu: ProbeZ failed - {0}", ex);
-                ShowOverlayAndWait(ControllerConstants.ErrorProbeNoContact);
+                ShowOverlayAndWait(ControllerConstants.ShowableMessage(cause ?? ex));
             }
         }
     }

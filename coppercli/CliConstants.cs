@@ -10,7 +10,7 @@ namespace coppercli
         public const string AppTitle = "coppercli";
 
         /// <summary>The 'v' prefix is for display; installer/coppercli.iss carries the same version without it.</summary>
-        public const string AppVersion = "v0.6.1";
+        public const string AppVersion = "v0.6.2";
 
         public const int ConnectionTimeoutMs = 5000;
 

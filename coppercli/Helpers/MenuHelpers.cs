@@ -720,6 +720,15 @@ namespace coppercli.Helpers
         }
 
         /// <summary>
+        /// Shows the run's message in an overlay and waits for Enter, for a screen that returns
+        /// to a menu next, which would clear the message before it is read.
+        /// </summary>
+        public static void ShowRunErrorAndWait(ControllerError fromTheRun)
+        {
+            DisplayHelpers.ShowOverlayAndWait(fromTheRun.Message, messageColor: DisplayHelpers.AnsiError);
+        }
+
+        /// <summary>
         /// For a screen that redraws straight afterwards and would otherwise wipe the message
         /// before it is read.
         /// </summary>

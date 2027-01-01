@@ -276,9 +276,9 @@ namespace coppercli.Menus
                         Logger.Log("Handling tool change for T{0}", tcInfo.ToolNumber);
                         pauseStartMs = Environment.TickCount64;
 
-                        bool success = RunToolChangeController(tcInfo, visitedCells, startMs, totalPausedMs);
+                        var toolChangeEnd = RunToolChangeController(tcInfo, visitedCells, startMs, totalPausedMs);
 
-                        if (success)
+                        if (toolChangeEnd == ControllerState.Completed)
                         {
                             Logger.Log("Tool change completed successfully, resuming");
                             totalPausedMs += Environment.TickCount64 - pauseStartMs;
@@ -286,7 +286,7 @@ namespace coppercli.Menus
                         }
                         else
                         {
-                            Logger.Log("Tool change aborted by user");
+                            Logger.Log("Tool change ended {0}, stopping the mill", toolChangeEnd);
                             cts.Cancel();
                             return;
                         }
@@ -412,7 +412,7 @@ namespace coppercli.Menus
                 }
                 else if (finalState == ControllerState.Failed && _latestError != null)
                 {
-                    MenuHelpers.ShowRunError(_latestError);
+                    MenuHelpers.ShowRunErrorAndWait(_latestError);
                 }
             }
             finally
@@ -803,9 +803,12 @@ namespace coppercli.Menus
             return result.ToString();
         }
 
-        /// <returns>True when the tool change finished; false when the operator aborted
-        /// it.</returns>
-        private static bool RunToolChangeController(
+        /// <summary>Runs one tool change on this screen; a failure is shown before it returns.</summary>
+        /// <returns>
+        /// The state the tool change ended in: Completed, Cancelled by the operator, or Failed,
+        /// which includes a tool change refused before it started.
+        /// </returns>
+        private static ControllerState RunToolChangeController(
             ToolChangeInfo tcInfo,
             HashSet<(int, int)> visitedCells,
             long startMs,
@@ -820,9 +823,11 @@ namespace coppercli.Menus
             var currentFile = AppState.CurrentFile;
             toolChangeController.Options = ToolChangeOptions.FromSettings(settings, currentFile);
 
-            bool completed = false;
-            bool success = false;
             UserInputRequest? pendingInput = null;
+
+            // Every error the tool change reported, in order: a cleanup that could not confirm
+            // its lift reports that before the cause, and both matter to the operator.
+            var errors = new System.Collections.Concurrent.ConcurrentQueue<ControllerError>();
             string? userResponse = null;
             var pauseStartMs = Environment.TickCount64;
 
@@ -837,16 +842,6 @@ namespace coppercli.Menus
             Action<ControllerState> onStateChanged = state =>
             {
                 Logger.Log("ToolChange state: {0}", state);
-                if (state == ControllerState.Completed)
-                {
-                    completed = true;
-                    success = true;
-                }
-                else if (state == ControllerState.Failed || state == ControllerState.Cancelled)
-                {
-                    completed = true;
-                    success = false;
-                }
             };
 
             Action<ProgressInfo> onProgressChanged = progress =>
@@ -868,8 +863,9 @@ namespace coppercli.Menus
             Action<ControllerError> onError = error =>
             {
                 Logger.Log("ToolChange error: {0}", error.Message);
+                errors.Enqueue(error);
                 _toolChangeOverlayMessage = error.Message;
-                _toolChangeOverlaySubMessage = "Esc=Abort";
+                _toolChangeOverlaySubMessage = StopKeyHint;
                 RefreshDisplay();
             };
 
@@ -889,7 +885,11 @@ namespace coppercli.Menus
                     return await toolChangeController.HandleToolChangeAsync(tcInfo, toolChangeCts.Token);
                 });
 
-                while (!completed)
+                // Check the task as well as the state: a tool change is refused before it starts
+                // when the controller is not Idle, and then its state belongs to another run.
+                bool Ended() => toolChangeController.HasFinished || toolChangeTask.IsCompleted;
+
+                while (!Ended())
                 {
                     var request = Interlocked.Exchange(ref pendingInput, null);
                     if (request != null)
@@ -939,7 +939,7 @@ namespace coppercli.Menus
                         // which at the enclosure would restart the spindle.
                         InputHelpers.FlushKeyboard();
 
-                        while (userResponse == null && !completed)
+                        while (userResponse == null && !Ended())
                         {
                             if (Console.KeyAvailable)
                             {
@@ -994,15 +994,46 @@ namespace coppercli.Menus
                     Thread.Sleep(StatusPollIntervalMs);
                 }
 
-                // Bounded, so a tool change that never unwinds does not take the terminal
-                // with it.
-                toolChangeTask.Wait(TimeSpan.FromMilliseconds(ControllerCancelTimeoutMs));
+                // The wait is bounded, so a tool change that never returns cannot hang the
+                // terminal. The run reports its own failures; a fault here is its refusal to
+                // start because another run holds the controller, or a defect.
+                string? refused = null;
+                try
+                {
+                    if (!toolChangeTask.Wait(TimeSpan.FromMilliseconds(ControllerCancelTimeoutMs)))
+                    {
+                        Logger.Log("ToolChange: did not finish within {0}ms", ControllerCancelTimeoutMs);
+                        refused = StopTimedOutWarning;
+                    }
+                }
+                catch (AggregateException ex)
+                {
+                    Logger.Log("ToolChange: ended with an exception - {0}", ex);
+                    refused = ex.InnerException is InvalidControllerStateException
+                        ? ErrorToolChangeRefused
+                        : ShowableMessage(ex.InnerException ?? ex);
+                }
 
                 _toolChangeOverlayMessage = null;
                 _toolChangeOverlaySubMessage = null;
                 _toolChangeStatusAction = null;
 
-                return success;
+                // The mill screen returns to the menu next, which would clear these before they
+                // are read. An abort reports too: a lift it could not confirm leaves the tool down.
+                var endState = refused != null ? ControllerState.Failed : toolChangeController.State;
+                if (refused != null)
+                {
+                    ShowOverlayAndWait(refused, messageColor: AnsiError);
+                }
+                if (endState != ControllerState.Completed)
+                {
+                    foreach (var error in errors)
+                    {
+                        MenuHelpers.ShowRunErrorAndWait(error);
+                    }
+                }
+
+                return endState;
             }
             finally
             {

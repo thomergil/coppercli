@@ -2,13 +2,15 @@ namespace coppercli.Core.Controllers
 {
     /// <summary>
     /// Name each step of a tool change; <see cref="ControllerState"/> records run status.
-    /// WaitingForToolChange prompts for the tool, and WaitingForZeroZ allows jogging.
-    /// The machine moves during the other active phases.
+    /// WaitingForToolChange prompts for the tool, WaitingForProbeClear for a probe input
+    /// already triggered, and WaitingForZeroZ allows jogging. The machine moves during the
+    /// other active phases.
     ///
     /// With a tool setter, the offset is measured:
     ///   RaisingZ → MovingToToolSetter → MeasuringReference → RaisingZ
     ///   → MovingToWorkArea → WaitingForToolChange → MovingToToolSetter
     ///   → MeasuringNewTool → ApplyingOffset → Returning
+    /// with WaitingForProbeClear after either MovingToToolSetter when the input is triggered.
     ///
     /// Without one, the operator re-zeroes Z by hand:
     ///   RaisingZ → MovingToWorkArea → WaitingForToolChange → WaitingForZeroZ
@@ -30,6 +32,9 @@ namespace coppercli.Core.Controllers
         WaitingForToolChange,
 
         WaitingForZeroZ,
+
+        /// <summary>At the setter, waiting for the operator to clear a triggered probe input.</summary>
+        WaitingForProbeClear,
 
         MeasuringNewTool,
 
