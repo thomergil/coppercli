@@ -385,7 +385,11 @@ namespace coppercli.Tests
 
                 MachineWait.OpenProbeCycle(machine);
                 machine.SendLine($"{GrblProtocol.CmdProbeToward} Z-5.000 F100.0");
-                WebServerFixture.WaitUntil(() => MachineWait.IsAlarm(machine), "the probe alarm");
+                // GRBL answers the probe line ok after its ALARM:4. A $X sent before that ok
+                // arrives would take it as its own answer, so the unlock waits for the report
+                // that reads Alarm, which comes after the ok.
+                WebServerFixture.WaitUntil(
+                    () => machine.Alarm != null && machine.Status == GrblProtocol.StatusAlarm, "the probe alarm");
 
                 Assert.Equal(new GrblAlarm(GrblAlarm.ProbeInitialState, DuringProbeCycle: true), machine.Alarm);
                 Assert.Equal(
